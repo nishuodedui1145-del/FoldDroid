@@ -1247,7 +1247,7 @@ func refreshRegistry(root, tree string) (bool, error) {
 		clearMobileGestaltCache(root)
 		return true, nil
 	}
-	if regOK && err == nil && string(stamp) == registryVersion {
+	if regOK && err == nil && (string(stamp) == registryVersion || string(stamp) == duoRegistryVersion) {
 		return false, nil
 	}
 	if tree != "" {
