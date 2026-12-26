@@ -455,15 +455,18 @@ int take_connection(uint32_t* generation, uint64_t* owner, bool require_open) {
   }
   int fd = dial();
   int error = fd < 0 ? errno : 0;
-  // Give the Android watchdog a brief window to rebind the same socket after an unexpected exit.
-  for (int retry = 0; fd < 0 && error == ECONNREFUSED && retry < 6; ++retry) {
-    usleep(100000);
-    {
-      std::lock_guard<std::mutex> hold(g_lock);
-      if (*generation != g_generation) return -2;
+  // Give the Android watchdog one brief window per outage to rebind the same socket,
+  // without stalling repeated refusals after the host is gone (or in gpulocktest).
+  if (fd < 0 && error == ECONNREFUSED && g_refusals->load(std::memory_order_relaxed) == 0) {
+    for (int retry = 0; fd < 0 && error == ECONNREFUSED && retry < 6; ++retry) {
+      usleep(100000);
+      {
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (*generation != g_generation) return -2;
+      }
+      fd = dial();
+      error = fd < 0 ? errno : 0;
     }
-    fd = dial();
-    error = fd < 0 ? errno : 0;
   }
   if (fd < 0) {
     // Repeated refusals can displace the crash from the previous boot's 64 KiB
