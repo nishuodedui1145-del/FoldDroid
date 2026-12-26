@@ -1053,15 +1053,14 @@ var duoCodePatches = []codePatch{
 	// width * 3 = 1398 dynamically) keep the native Duo 4-column + vertical Dock layout with zero
 	// stretching and zero black bars.
 	//
-	// Samsung Galaxy Z Fold 8 native-aspect Duo inner panel at crisp 3x (718x951 pt = 2154x2853
-	// @460 ppi, landscape 951x718 pt, ratio 1.32451 vs physical 1.32468, 0.012% error): keep the
-	// landscape long side at 951 pt (2853 px) so SystemStatusUI's AxisAlignableSplit2853_VM
-	// (0x2248ABD78 = 2853.0), SpringBoard's SBSceneRegionsUpdater half-width (475.5), and
-	// SpringBoardHome's 8-column + right-side vertical Dock horizontal geometry stay intact,
-	// while growing the short side from 669 -> 718 pt (2007 -> 2154 px) across all 9 inner sites
-	// (SpringBoardServices, CoverSheetKit, SpringBoard, and SystemStatusUI AxisAlignableSplit2007).
-	// Upgraders from duo-10 already have the 4 outer words matching p.words (skipped cleanly by
-	// applyCodePatches) and stock inner bytes here.
+	// Keep the approved outer panel (466x736 pt = 1398x2208 @3x) untouched.
+	// Confirming zygame/iDroid_o3 (Foldora O3 for Xiaomi 18 Fold): Duo's inner panel MUST stay
+	// at stock 2007x2853 (669x951 pt) because SpringBoardHome lays out the 8-column grid, vertical
+	// right-side Dock, widgets and icons strictly for the Duo's native screen size; both 2007x2658
+	// (v2.3) and 2154x2853 (v2.3.3 duo-11) broke the inner Home Screen identically.
+	// Roll back all 9 inner sites to Duo native 669x951 / 2007x2853 via reverse patches
+	// (words = stock Duo bytes, sum = duo-11 patched bytes) so duo-12 restores a clean inner Home
+	// Screen in place without an IPSW re-import.
 	{addr: 0x199E64318, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
 		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
 	{addr: 0x199E64348, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
@@ -1070,24 +1069,24 @@ var duoCodePatches = []codePatch{
 		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
 	{addr: 0x1B39ACD08, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
 		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
-	{addr: 0x199E64338, sum: "0163dc16061131602998aeab425e199275c8546274cb939ea2ed8261c828a071",
-		words: []uint32{0x00000000, 0x40867000, 0x00000000, 0x408DB800}, keep: true},
-	{addr: 0x199E64358, sum: "0163dc16061131602998aeab425e199275c8546274cb939ea2ed8261c828a071",
-		words: []uint32{0x00000000, 0x40867000, 0x00000000, 0x408DB800}, keep: true},
-	{addr: 0x1B39ACBA8, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
-	{addr: 0x1B39ACCF8, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
-	{addr: 0x1B39ACD18, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
-	{addr: 0x225C068D0, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
-	{addr: 0x225C06928, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
-	{addr: 0x225C07A68, sum: "402592535347794ce00750852a04156df2158077e07c632d5cfdfa98c94fa2e4",
-		words: []uint32{0x00000000, 0x40867000}, keep: true},
-	{addr: 0x2248ABD90, sum: "cd2cba8f40a3dad2dfa84982dddf20db58cf80242debdbe2080d98fb99c864e8",
-		words: []uint32{0x00000000, 0x40A0D400}, keep: true},
+	{addr: 0x199E64338, sum: "7a535a7a82ed07e3942259f86df115ba5d15d5aa70bdd1e58251877dd9c41616",
+		words: []uint32{0x00000000, 0x4084E800, 0x00000000, 0x408DB800}, keep: true},
+	{addr: 0x199E64358, sum: "7a535a7a82ed07e3942259f86df115ba5d15d5aa70bdd1e58251877dd9c41616",
+		words: []uint32{0x00000000, 0x4084E800, 0x00000000, 0x408DB800}, keep: true},
+	{addr: 0x1B39ACBA8, sum: "88486796e0c92758b3f009032d70c833a0890930fdb6f65264507cbfb9327984",
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
+	{addr: 0x1B39ACCF8, sum: "88486796e0c92758b3f009032d70c833a0890930fdb6f65264507cbfb9327984",
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
+	{addr: 0x1B39ACD18, sum: "88486796e0c92758b3f009032d70c833a0890930fdb6f65264507cbfb9327984",
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
+	{addr: 0x225C068D0, sum: "88486796e0c92758b3f009032d70c833a0890930fdb6f65264507cbfb9327984",
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
+	{addr: 0x225C06928, sum: "88486796e0c92758b3f009032d70c833a0890930fdb6f65264507cbfb9327984",
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
+	{addr: 0x225C07A68, sum: "b68474f10a43f337600dbc09d326b64e1c0f6ee77c194ccc396829400c25b457",
+		words: []uint32{0x00000000, 0x4084E800}, keep: true},
+	{addr: 0x2248ABD90, sum: "36c07e89ec9e55c08395e3364fda6d8281d0b32c6393161c96eb91314002dd3f",
+		words: []uint32{0x00000000, 0x409F5C00}, keep: true},
 }
 
 // macOS 27.2.1 (26B131, MacBookAir10,1).
@@ -1710,7 +1709,7 @@ func patchCache(dir string) error {
 const (
 	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
 	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint
-	duoCachePatchVersion   = "duo-11\n"   // an iPhone Duo's (arm64e_x1 cache): 1: the phone-11 list; 2: phone 12-14 too; 11: add Z Fold 8 native-aspect inner panel (718x951 = 2154x2853 @3x, 9 inner sites keeping 951 pt landscape width intact) alongside outer 466x736 (1398x2208); 10: outer-only 466x736; 9: rolled back v2.3 11-site edit; 7: skip cameracaptured ISP shader prewarm at 0x1B074E658 with keep:true; 6: probe ISP call sites at retPC-4 and fix export trie flags/bounds; 5: probe ISP calls; 4: save the prewarm diagnostic; 3: skip cameracaptured ISP shader prewarm where its call is located by name (prewarm.go; the phone's is phone-9, by address)
+	duoCachePatchVersion   = "duo-12\n"   // an iPhone Duo's (arm64e_x1 cache): 1: the phone-11 list; 2: phone 12-14 too; 11: add Z Fold 8 native-aspect inner panel (718x951 = 2154x2853 @3x, 9 inner sites keeping 951 pt landscape width intact) alongside outer 466x736 (1398x2208); 10: outer-only 466x736; 9: rolled back v2.3 11-site edit; 7: skip cameracaptured ISP shader prewarm at 0x1B074E658 with keep:true; 6: probe ISP call sites at retPC-4 and fix export trie flags/bounds; 5: probe ISP calls; 4: save the prewarm diagnostic; 3: skip cameracaptured ISP shader prewarm where its call is located by name (prewarm.go; the phone's is phone-9, by address)
 )
 
 func refreshCachePatches(root string) error {

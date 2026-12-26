@@ -34,7 +34,7 @@ enum Device {
     /**
      * iPhone Duo (V68AP, T8160): its own build of iOS 27.2.1, for arm64e_x1, laid out as the
      * phone's. Two panels, the outer one (1398x2208@460, Z Fold 8 native aspect) and the inner
-     * one it unfolds to (2154x2853@460, DuoDisplay); the shape here is the outer one's.
+     * one it unfolds to (2007x2853@460, DuoDisplay); the shape here is the outer one's.
      */
     DUO("iPhone19,4", "iPhone Duo", "iPhone", "iOS", "27.2.1", "24B91034", "duo",
             "https://updates.cdn-apple.com/2026FallFCS/a553d457-a2b6-4b9d-86f9-2f9d67631fd6/"
