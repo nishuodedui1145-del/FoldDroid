@@ -1289,7 +1289,13 @@ final class CameraLink implements Closeable {
                         });
                         return;
                     }
-                    byte[] frame = CameraJpeg.decodeToNv12Frame(jpeg, wireW, wireH, rotation, ts);
+                    byte[] frame;
+                    try {
+                        frame = CameraJpeg.decodeToNv12Frame(jpeg, wireW, wireH, rotation, ts);
+                    } catch (OutOfMemoryError e) {
+                        Log.w("iDroidCamera", "OOM decoding Camera2 JPEG still (" + jpeg.length + " B)", e);
+                        frame = null;
+                    }
                     if (current != client || closed) {
                         handler.post(() -> {
                             busy = false;
@@ -1302,7 +1308,8 @@ final class CameraLink implements Closeable {
                         handler.post(() -> {
                             busy = false;
                             finishInFlightJpeg(client);
-                            if (current == client && !closed) disconnect(client.socket);
+                            if (current == client && source == stillReader && readerGeneration == generation)
+                                onImageAvailable(source);
                         });
                         return;
                     }
