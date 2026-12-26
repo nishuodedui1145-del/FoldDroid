@@ -163,7 +163,7 @@ struct Out{
 };
 int64_t display_clamp_period_ns(int64_t a,uint64_t){return a;}
 bool g_frame_hint=false;
-struct FrameHintStub{void notify_resume(){}};
+struct FrameHintStub{void notify_resume(){} void post_notify_resume(){}};
 struct RgfxPresentSurfaceWait;
 struct Host{
  FrameHintStub frame_hint_;
