@@ -2525,18 +2525,20 @@ void test_active_gpu_client_outranks_sleeping_queues() {
 }
 
 void test_async_post_report() {
-  reset();
-  g_threads = {10, 20};
-  g_self = 20;
-  g_now = 1000000000;
-  CHECK(FrameHint::kind_of("adpf-hint") == FrameHint::ThreadKind::kLibrary);
-  FrameHint hint(say, make_seams(), &g_manager);
+  check(FrameHint::classify_comm("adpf-hint") == FrameHint::ThreadKind::kLibrary,
+        "adpf-hint worker classifies as kLibrary");
+  Fake fake;
+  g = &fake;
+  fake.threads = {10, 20};
+  fake.self = 20;
+  fake.now = 1000000000;
+  FrameHint hint(seam_say, test_seams(), &fake);
   hint.post_report(5000000, 8333333, true, false);
   hint.flush_async();
-  CHECK(g_reported.size() == 1);
-  CHECK(g_reported[0] == 5000000);
-  CHECK(!g_created_tids.empty());
-  CHECK(g_created_tids[0] == 20);
+  check(fake.reports.size() == 1 && fake.reports[0] == 5000000,
+        "post_report delivers frame duration asynchronously");
+  check(!fake.made.empty() && !fake.made[0].empty() && fake.made[0][0] == 20,
+        "post_report preserves caller reporter TID in ADPF session");
 }
 
 int main() {
