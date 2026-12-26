@@ -40,7 +40,7 @@ final class DuoHinge implements SensorEventListener {
     /** Quantized (0/90/180-only) sensors: the closing start, flex rebound and after-switch settles. */
     private static final long CLOSE_START_MS = 200L, REBOUND_MS = 220L;
     private static final long SETTLE_CLOSE_MS = 300L, SETTLE_OPEN_MS = 340L;
-    private static final long FLEX_RECOVER_MS = 550L, SETTLE_FALLBACK_MS = 260L;
+    private static final long FLEX_RECOVER_MS = 1800L, SETTLE_FALLBACK_MS = 260L;
     private static final float CLOSE_START_TO = 124f;
 
     private final Context context;
@@ -51,7 +51,8 @@ final class DuoHinge implements SensorEventListener {
     // On the main thread (the listener's and the activity's).
     private float degrees = -1;  // the sensor's latest since start, whole degrees; -1: none yet
     private boolean listening;
-    private boolean continuous;  // true once a non-quantized angle (outside {0, 90, 180}) is seen
+    private boolean continuous;  // true after 3 consecutive non-quantized angles (outside {0, 90, 180})
+    private int continuousCount;
     // Where Android last moved to the unfolded screen opening, and to the folded one closing.
     private float opensAt = 85f, closesAt = 20f;
     private int lastScreen = -1;  // the screen last seen in use: 1 the unfolded one, 0 the folded one
@@ -123,6 +124,8 @@ final class DuoHinge implements SensorEventListener {
         // What the hinge did meanwhile is not seen: neither its angle nor a move of the screen.
         degrees = -1;
         lastScreen = -1;
+        continuous = false;
+        continuousCount = 0;
     }
 
     /** Cancels the quantized path's animations and pending timers. */
@@ -223,7 +226,7 @@ final class DuoHinge implements SensorEventListener {
         if (continuous) return;
         int screen = DuoDisplay.onUnfoldedScreen(context) ? 1 : 0;
         if (screen != 1 || screen != lastScreen || pendingSettle) return;
-        if (degrees == 90f) {
+        if (Math.abs(degrees - 90f) <= 2f) {
             if (!animating && !halfOpen && !flexPending) {
                 // Closing began on the inner screen: start Duo's live fold-closing shrink now.
                 halfOpen = true;
@@ -231,6 +234,10 @@ final class DuoHinge implements SensorEventListener {
                 flexPending = true;
                 handler.postDelayed(flexRecover, FLEX_RECOVER_MS);
             }
+        } else if (degrees <= 15f) {
+            // Defensive: if the sensor snaps shut without a screen switch, do not leave halfOpen dimmed.
+            cancelFlex();
+            halfOpen = false;
         } else if (degrees >= 180f) {
             // Reopened before the screen switch: rebound to flat instead of staying dimmed.
             // While the after-switch settle is playing (halfOpen false) it is left to finish.
@@ -247,9 +254,15 @@ final class DuoHinge implements SensorEventListener {
         float d = Math.max(0f, Math.min(180f, Math.round(e.values[0])));
         if (d == degrees) return;
         degrees = d;
-        if (!continuous && DuoTurns.isContinuousHingeSample(d)) {
-            continuous = true;
-            cancelQuantized();
+        if (!continuous) {
+            if (DuoTurns.isContinuousHingeSample(d)) {
+                if (++continuousCount >= 3) {
+                    continuous = true;
+                    cancelQuantized();
+                }
+            } else {
+                continuousCount = 0;
+            }
         }
         if (!continuous) quantizedAngleChanged();
         changed.run();
