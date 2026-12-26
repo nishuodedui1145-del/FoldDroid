@@ -2538,7 +2538,7 @@ void test_async_post_report() {
   hint.flush_async();
   check(fake.reports.size() == 1 && fake.reports[0] == 5000000,
         "post_report delivers frame duration asynchronously");
-  check(!fake.made.empty() && !fake.made[0].empty() && fake.made[0][0] == 20,
+  check(!fake.made.empty() && fake.made.back().size() == 1 && fake.made.back()[0] == 20,
         "post_report preserves caller reporter TID in ADPF session");
 }
 
