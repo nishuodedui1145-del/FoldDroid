@@ -179,27 +179,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Android translations
-        if: needs.plan.outputs.android == 'true'
+        if: ${{ !cancelled() && needs.plan.outputs.android == 'true' }}
         run: |
           python3 tests/android/test_translations.py
           python3 scripts/check-translations.py
       # The scripts also run under macOS's /bin/bash, 3.2 (the APK workflow, a developer's Mac),
       # which does not read everything a newer bash does (a case inside a command substitution).
       - name: Scripts as bash 3.2 reads them
-        if: needs.plan.outputs.bash32 == 'true'
+        if: ${{ !cancelled() && needs.plan.outputs.bash32 == 'true' }}
         run: |
           docker run --rm -v "$PWD":/r:ro bash:3.2 bash -c '
             status=0
             for f in $(find /r/scripts /r/gpu /r/docker -name "*.sh"); do bash -n "$f" || status=1; done
             exit $status'
       - name: SurfaceFlinger timestamp tests
-        if: needs.plan.outputs.gpu_perf == 'true'
+        if: ${{ !cancelled() && needs.plan.outputs.gpu_perf == 'true' }}
         run: python3 -m unittest discover -s gpu/perf
       - name: Host Python tests
-        if: needs.plan.outputs.host_py == 'true'
+        if: ${{ !cancelled() && needs.plan.outputs.host_py == 'true' }}
         run: python3 -m unittest discover -s tests/host -p 'test_*.py'
       - name: Java unit tests
-        if: needs.plan.outputs.android == 'true'
+        if: ${{ !cancelled() && needs.plan.outputs.android == 'true' }}
         run: |
           mkdir -p build/host/java-classes
           javac --release 8 -encoding UTF-8 -Xlint:all -Xlint:-options -d build/host/java-classes \
