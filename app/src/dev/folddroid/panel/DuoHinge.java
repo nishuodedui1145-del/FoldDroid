@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.Choreographer;
 
 /**
  * The foldable's own hinge, for an iPhone Duo's (Sensor.TYPE_HINGE_ANGLE, Android 11 and later:
@@ -36,7 +37,6 @@ import android.os.SystemClock;
 final class DuoHinge implements SensorEventListener {
     /** SpringBoard's swap (swapDegreesForContinuousLiveStyle), and the angles told either side of it. */
     private static final float SWAP = 85f, OUTER_TO = SWAP - 1, INNER_FROM = SWAP + 1;
-    private static final long ANIM_STEP_MS = 16L;
     /** Quantized (0/90/180-only) sensors: the closing start, flex rebound and after-switch settles. */
     private static final long CLOSE_START_MS = 200L, REBOUND_MS = 220L;
     private static final long SETTLE_CLOSE_MS = 300L, SETTLE_OPEN_MS = 340L;
@@ -65,9 +65,9 @@ final class DuoHinge implements SensorEventListener {
     private boolean halfOpen;       // closing began on the inner screen and it is still there
     private boolean flexPending;    // flexRecover is waiting for the half-open pause
 
-    private final Runnable animStep = new Runnable() {
+    private final Choreographer.FrameCallback animStep = new Choreographer.FrameCallback() {
         @Override
-        public void run() {
+        public void doFrame(long frameTimeNanos) {
             if (!animating) return;
             float t = (SystemClock.uptimeMillis() - animStartMs) / (float) animMs;
             if (t >= 1f) {
@@ -78,7 +78,7 @@ final class DuoHinge implements SensorEventListener {
             }
             animAngle = DuoTurns.easeOutAngle(animFrom, animTo, t);
             changed.run();
-            handler.postDelayed(this, ANIM_STEP_MS);
+            Choreographer.getInstance().postFrameCallback(this);
         }
     };
 
@@ -130,7 +130,7 @@ final class DuoHinge implements SensorEventListener {
 
     /** Cancels the quantized path's animations and pending timers. */
     private void cancelQuantized() {
-        handler.removeCallbacks(animStep);
+        Choreographer.getInstance().removeFrameCallback(animStep);
         handler.removeCallbacks(flexRecover);
         handler.removeCallbacks(settleFallback);
         animating = false;
@@ -145,7 +145,7 @@ final class DuoHinge implements SensorEventListener {
     }
 
     private void startAnim(int screen, float from, float to, long ms) {
-        handler.removeCallbacks(animStep);
+        Choreographer.getInstance().removeFrameCallback(animStep);
         animScreen = screen;
         animFrom = from;
         animTo = to;
@@ -153,7 +153,7 @@ final class DuoHinge implements SensorEventListener {
         animMs = ms;
         animStartMs = SystemClock.uptimeMillis();
         animating = true;
-        handler.postDelayed(animStep, ANIM_STEP_MS);
+        Choreographer.getInstance().postFrameCallback(animStep);
     }
 
     /**
