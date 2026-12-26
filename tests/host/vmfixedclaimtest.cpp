@@ -52,6 +52,10 @@ namespace identity {
 bool mac() { return false; }
 }  // namespace identity
 
+namespace commpage {
+uint64_t absolute_time() { return 1000; }
+}  // namespace commpage
+
 namespace memobj {
 bool prepare_write(uint64_t, uint64_t) { return false; }
 void forget_region(uint64_t, uint64_t) {}
@@ -306,12 +310,45 @@ static void test_exec_reservations() {
   }
 }
 
+static void test_reclaim_ring_fault_contained() {
+  uint64_t ring = 0, ts = 0, bytes = 0;
+  int kr = vm::reclaim_allocate(16, 16, &ring, &ts);
+  check(kr == 0 && ring != 0, "allocate vm_reclaim ring");
+  if (kr != 0 || !ring) return;
+
+  // PROT_NONE must return KERN_INVALID_ADDRESS (1) instead of faulting ikernel.
+  check(mprotect(reinterpret_cast<void*>(ring), vm::kPage, PROT_NONE) == 0,
+        "protect reclaim ring PROT_NONE");
+  kr = vm::reclaim_flush(16, &bytes, &ts);
+  check(kr == 1, "reclaim_flush on PROT_NONE ring returns KERN_INVALID_ADDRESS");
+
+  // Populate one entry, then mark read-only: Dekker write to busy must fail cleanly.
+  check(mprotect(reinterpret_cast<void*>(ring), vm::kPage, PROT_READ | PROT_WRITE) == 0,
+        "restore reclaim ring RW");
+  auto* base = reinterpret_cast<uint8_t*>(ring);
+  uint64_t head = 0, tail = 1;
+  memcpy(base + 88, &head, sizeof(head));
+  memcpy(base + 104, &tail, sizeof(tail));
+  check(mprotect(reinterpret_cast<void*>(ring), vm::kPage, PROT_READ) == 0,
+        "protect reclaim ring PROT_READ");
+  kr = vm::reclaim_flush(16, &bytes, &ts);
+  check(kr == 1, "reclaim_flush on PROT_READ ring returns KERN_INVALID_ADDRESS");
+
+  // Restoring RW lets flush advance head past tail cleanly.
+  check(mprotect(reinterpret_cast<void*>(ring), vm::kPage, PROT_READ | PROT_WRITE) == 0,
+        "restore reclaim ring RW for flush");
+  kr = vm::reclaim_flush(16, &bytes, &ts);
+  memcpy(&head, base + 88, sizeof(head));
+  check(kr == 0 && head == 1, "reclaim_flush succeeds after restoring RW");
+}
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   vm::reserve_all();
   test_exec_reservations();
   test_claim_if_free_unit();
   test_fault_classification();
+  test_reclaim_ring_fault_contained();
   test_deterministic_fixed_claim_toctou();
   test_concurrent_fixed_exclusivity();
   test_mono_trampoline_stress();

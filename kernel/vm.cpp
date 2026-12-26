@@ -11,6 +11,7 @@
 #include <linux/futex.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -910,22 +911,45 @@ struct ReclaimEntry {
 };
 static_assert(sizeof(ReclaimEntry) == kReclaimEntrySize);
 
+bool reclaim_read(uint64_t addr, void* dst, size_t n) {
+  if (!range_in_guest(addr, n)) return false;
+  iovec local{dst, n};
+  iovec remote{reinterpret_cast<void*>(addr), n};
+  return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+
+bool reclaim_write(uint64_t addr, const void* src, size_t n) {
+  if (!range_in_guest(addr, n)) return false;
+  iovec local{const_cast<void*>(src), n};
+  iovec remote{reinterpret_cast<void*>(addr), n};
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+
+bool reclaim_read_u64(uint64_t addr, uint64_t* out) {
+  return reclaim_read(addr, out, sizeof(*out));
+}
+
+bool reclaim_write_u64(uint64_t addr, uint64_t v) {
+  return reclaim_write(addr, &v, sizeof(v));
+}
+
 int reclaim_flush_locked(uint32_t max_entries, uint64_t* bytes_reclaimed_out) {
   *bytes_reclaimed_out = 0;
   if (!g_reclaim.addr || !g_reclaim.len) return 4;  // KERN_INVALID_ARGUMENT
   if (!all_used(g_reclaim.addr, g_reclaim.size)) return 1;  // KERN_INVALID_ADDRESS
-  auto* base = reinterpret_cast<uint8_t*>(g_reclaim.addr);
-  auto* head_p = reinterpret_cast<std::atomic<uint64_t>*>(base + kReclaimHeadOff);
-  auto* busy_p = reinterpret_cast<std::atomic<uint64_t>*>(base + kReclaimBusyOff);
-  auto* tail_p = reinterpret_cast<std::atomic<uint64_t>*>(base + kReclaimTailOff);
-  auto* entries = reinterpret_cast<ReclaimEntry*>(base + kReclaimHeaderSize);
+  const uint64_t head_addr = g_reclaim.addr + kReclaimHeadOff;
+  const uint64_t busy_addr = g_reclaim.addr + kReclaimBusyOff;
+  const uint64_t tail_addr = g_reclaim.addr + kReclaimTailOff;
+  const uint64_t entries_addr = g_reclaim.addr + kReclaimHeaderSize;
 
   uint64_t total_bytes = 0;
   uint32_t done = 0;
   int retries = 0;
   while (done < max_entries) {
-    uint64_t head = head_p->load(std::memory_order_relaxed);
-    uint64_t tail = tail_p->load(std::memory_order_acquire);
+    uint64_t head = 0, tail = 0;
+    if (!reclaim_read_u64(head_addr, &head) || !reclaim_read_u64(tail_addr, &tail))
+      return 1;  // KERN_INVALID_ADDRESS
+    std::atomic_thread_fence(std::memory_order_acquire);
     if (head >= tail) break;
     if (tail - head > g_reclaim.len) return 4;  // corrupted ring indices
     uint64_t want = tail - head;
@@ -934,27 +958,32 @@ int reclaim_flush_locked(uint32_t max_entries, uint64_t* bytes_reclaimed_out) {
     uint64_t target = head + want;
 
     // Dekker handshake with userspace mach_vm_reclaim_try_cancel / try_enter.
-    busy_p->store(target, std::memory_order_relaxed);
+    if (!reclaim_write_u64(busy_addr, target)) return 1;
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    uint64_t tail2 = tail_p->load(std::memory_order_relaxed);
+    uint64_t tail2 = 0;
+    if (!reclaim_read_u64(tail_addr, &tail2)) return 1;
     if (tail2 < target) {
       if (tail2 <= head) {
-        busy_p->store(head, std::memory_order_release);
+        if (!reclaim_write_u64(busy_addr, head)) return 1;
+        std::atomic_thread_fence(std::memory_order_release);
         if (++retries >= 4) break;
         continue;
       }
       target = tail2;
-      busy_p->store(target, std::memory_order_relaxed);
+      if (!reclaim_write_u64(busy_addr, target)) return 1;
       std::atomic_thread_fence(std::memory_order_seq_cst);
     }
     retries = 0;
 
     for (uint64_t id = head; id < target; ++id) {
-      ReclaimEntry& slot = entries[id % g_reclaim.len];
+      const uint64_t slot_addr = entries_addr + (id % g_reclaim.len) * kReclaimEntrySize;
+      ReclaimEntry slot{};
+      if (!reclaim_read(slot_addr, &slot, sizeof(slot))) return 1;
       uint64_t addr = slot.address;
       uint32_t sz = slot.size;
       uint8_t act = slot.behavior;
-      slot = {};
+      ReclaimEntry zero{};
+      if (!reclaim_write(slot_addr, &zero, sizeof(zero))) return 1;
       if (!addr || !sz) continue;
       if (!range_in_guest(addr, sz)) continue;
       // Never reclaim the ring buffer itself or the commpage/nesting region.
@@ -973,7 +1002,8 @@ int reclaim_flush_locked(uint32_t max_entries, uint64_t* bytes_reclaimed_out) {
         }
       }
     }
-    head_p->store(target, std::memory_order_release);
+    std::atomic_thread_fence(std::memory_order_release);
+    if (!reclaim_write_u64(head_addr, target)) return 1;
     done += static_cast<uint32_t>(target - head);
   }
   *bytes_reclaimed_out = total_bytes;
