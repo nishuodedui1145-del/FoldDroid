@@ -323,9 +323,10 @@ void test_late_frame_workers() {
   check(fake.scans == 1, "the present thread does not scan");
   perf.apply_placement();
   check(fake.scans == 2 && fake.nices.size() == 4 && fake.pins.size() == 3 &&
-            fake.nices[1] == std::make_pair(102, -8) && fake.nices[2] == std::make_pair(103, -8) &&
+            fake.nices[1] == std::make_pair(102, GpuPerf::kAuxFrameNice) &&
+            fake.nices[2] == std::make_pair(103, GpuPerf::kAuxFrameNice) &&
             fake.nices[3] == std::make_pair(104, GpuPerf::kCompileNice),
-        "late ring and lane workers get render priority, the compiler gets background priority unpinned");
+        "late ring and lane workers get auxiliary render priority, the compiler gets background priority unpinned");
 
   fake.threads[1] = {105, "rvg-ring0-0"};
   requests = 0;
@@ -367,7 +368,7 @@ void test_slow_frame_workers() {
     check(requests == 1, "a sustained slow animation requests a background scan");
     if (requests) perf.apply_placement();
     check(!fake.nices.empty() && !fake.pins.empty() &&
-              fake.nices.back() == std::make_pair(fake.threads[0].tid, -8) &&
+              fake.nices.back() == std::make_pair(fake.threads[0].tid, GpuPerf::kAuxFrameNice) &&
               fake.pins.back().first == fake.threads[0].tid,
           "the listener places the replacement lane during slow rendering");
   }
@@ -1248,8 +1249,8 @@ void test_compile_thread_deprioritized() {
   fake.threads[3].comm = "rvg-lane-0";
   fake.now += std::chrono::milliseconds(500);
   perf.apply_placement();
-  check(fake.nices.size() == 4 && fake.nices.back() == std::make_pair(204, -8),
-        "renamed rvg-lane-0 gets render priority and unchanged compile threads are not re-niced");
+  check(fake.nices.size() == 4 && fake.nices.back() == std::make_pair(204, GpuPerf::kAuxFrameNice),
+        "renamed rvg-lane-0 gets auxiliary render priority and unchanged compile threads are not re-niced");
 }
 
 void test_compile_thread_refusal() {
@@ -1698,7 +1699,7 @@ void test_mt6899_no_import_worker_placement() {
     return last;
   };
   for (int32_t tid : {101, 102, 103, 104}) {
-    check(nice_of(tid) == -8 && joined(fake.affinities[tid]) == "4,5,6",
+    check(nice_of(tid) == GpuPerf::kAuxFrameNice && joined(fake.affinities[tid]) == "4,5,6",
           "MT6899 restricted 0-6 cpuset boosts and pins completion-handoff, staged-copy, and views workers onto 4-6");
   }
   for (int32_t tid : {105, 106, 107}) {

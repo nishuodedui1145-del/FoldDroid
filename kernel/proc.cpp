@@ -1728,7 +1728,7 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
     readahead::begin_launch_window();
     loader::start_cache_prefetch();
   }
-  if (launch_boost::should_boost(resolved, spawned_as_app())) {
+  if (launch_boost::should_boost(resolved, spawned_as_foreground_app())) {
     launch_boost::begin_with(cpu_topo::info());
     if (gpu::frame_thread(false, true)) g_frame_thread_sent = true;
   }
@@ -1752,6 +1752,8 @@ static std::atomic<int> g_ending{0};
 static uint32_t g_proc_type = 0;
 
 bool spawned_as_app() { return g_proc_type == 0x100 || g_proc_type == 0x200; }
+
+bool spawned_as_foreground_app() { return g_proc_type == 0x100; }
 
 bool frame_thread_sent() { return g_frame_thread_sent; }
 

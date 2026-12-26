@@ -332,7 +332,7 @@ class GpuPerf {
         auto it = boosted_.find(t.tid);
         if (it != boosted_.end() && it->second == t.comm && affinity_intact_locked(t.tid)) continue;
         Refusal refused;
-        if (boost_tid_locked(t.tid, -8, true, &refused, &t.comm)) {
+        if (boost_tid_locked(t.tid, frame_thread_nice(t.comm), true, &refused, &t.comm)) {
           boosted_[t.tid] = t.comm;
         } else if (refused.refused) {
           note_refusal(t.tid, t.comm, refused);
@@ -386,7 +386,7 @@ class GpuPerf {
     auto it = boosted_.find(tid);
     if (it != boosted_.end() && it->second == comm && affinity_intact_locked(tid)) return true;
     Refusal refused;
-    if (boost_tid_locked(tid, -8, true, &refused, &comm)) {
+    if (boost_tid_locked(tid, frame_thread_nice(comm), true, &refused, &comm)) {
       boosted_[tid] = comm;
       return true;
     }
@@ -400,6 +400,16 @@ class GpuPerf {
   // precedence, while background daemons (nice 0) and WALT do not starve synchronous compiles.
   // True background precompile (reims-vgpu.precompile) lowers itself to nice +10 separately.
   static constexpr int kCompileNice = 0;
+
+  static constexpr int kCoreFrameNice = -8;
+  static constexpr int kAuxFrameNice = -4;
+
+  static int frame_thread_nice(const std::string& comm) {
+    const auto kind = FrameHint::classify_comm(comm.c_str());
+    return kind == FrameHint::ThreadKind::kWindow || kind == FrameHint::ThreadKind::kFrame
+               ? kCoreFrameNice
+               : kAuxFrameNice;
+  }
 
   // Whether `comm` is a thread whose work is a frame's: listed by name, because Linux truncates a
   // thread's comm to 15 bytes, and the background compile pool shares the window thread's prefix.
