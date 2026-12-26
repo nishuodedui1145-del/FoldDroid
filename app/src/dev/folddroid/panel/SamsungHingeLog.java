@@ -134,6 +134,7 @@ final class SamsungHingeLog {
     private final Context context;
     private final Callback callback;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private static volatile boolean shizukuPrompted;
     private final Object lock = new Object();
 
     private boolean started;
@@ -203,6 +204,13 @@ final class SamsungHingeLog {
         String backend = null;
         InputStream stream = null;
         Runnable kill = null;
+
+        if (!HostPrivilege.isShizukuGranted() && HostPrivilege.isShizukuRunning() && !shizukuPrompted) {
+            shizukuPrompted = true;
+            try {
+                Shizuku.requestPermission(HostPrivilege.REQUEST_CODE_SHIZUKU);
+            } catch (Throwable ignored) { }
+        }
 
         if (HostPrivilege.isShizukuGranted()) {
             try {
