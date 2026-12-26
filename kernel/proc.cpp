@@ -12,10 +12,12 @@
 #include "home_cores.h"
 #include "hostlink.h"
 #include "identity.h"
+#include "launch_boost.h"
 #include "panel_clients.h"
 #include "iokit.h"
 #include "iosurface.h"
 #include "mig.h"
+#include "readahead.h"
 #include "torch.h"
 #include "wifi.h"
 
@@ -86,8 +88,10 @@ namespace {
 namespace d = idroid::darwin;
 enum : uint32_t { kIdle, kStarting, kStarted };
 std::atomic<uint32_t> g_reaper{kIdle};
+bool g_frame_thread_sent = false;
 
 pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
+  loader::stop_cache_prefetch();
   mig::before_fork();
   battery::before_fork();
   hostlink::battery_before_fork();
@@ -131,8 +135,10 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
   int saved_errno;
   {
     auto placement = home_cores::before_clone();
+    launch_boost::CloneGuard boost_guard;
     child = ::fork();
     saved_errno = errno;
+    boost_guard.after_fork(child == 0);
   }
   vm::share_after_fork();
   vm::after_fork();
@@ -146,7 +152,9 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
     bluetooth::audio::reset_after_fork();
     trap::reset_fd_slots_after_fork();
     path::fork_child();
+    readahead::reset_launch_window();
     g_reaper.store(kIdle, std::memory_order_relaxed);
+    g_frame_thread_sent = false;
   }
   gpu::after_fork(child == 0);
   if (child < 0 && inherit_shm_child_pid > 0) sysv_shm::release(inherit_shm_child_pid);
@@ -1390,6 +1398,8 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
   ipc::set_reclaim_buffer(0, 0);
   char resolved[path::kMax];
   record_exec_image(path_buf, resolved, sizeof resolved, argc, argv);
+  launch_boost::end();
+  g_frame_thread_sent = false;
   exec_affinity(resolved);
   snprintf(g_exe_path, 1024, "%s", resolved);
   // Opt-in rootless ElleKit / TweakInject injection into SpringBoard, UIKit apps and the
@@ -1556,6 +1566,8 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
   ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   bsd_aio::reset();
   gpu::reset();
+  loader::stop_cache_prefetch();
+  readahead::reset_launch_window();
   loader::reset_and_map_shared_cache(loader::shared_cache_dir());
   sysv_shm::release(self_pid());
   iosurface::reset();
@@ -1712,6 +1724,14 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
   r.pc = dyld.entry;
   r.sp = sp;
   wait_task_hold();  // pid_suspend while this process was being made
+  if (readahead::should_prefetch_app(resolved, spawned_as_app())) {
+    readahead::begin_launch_window();
+    loader::start_cache_prefetch();
+  }
+  if (launch_boost::should_boost(resolved, spawned_as_app())) {
+    launch_boost::begin_with(cpu_topo::info());
+    if (gpu::frame_thread(false, true)) g_frame_thread_sent = true;
+  }
   idroid_enter_guest_regs(&r.x[0]);
 }
 
@@ -1732,6 +1752,8 @@ static std::atomic<int> g_ending{0};
 static uint32_t g_proc_type = 0;
 
 bool spawned_as_app() { return g_proc_type == 0x100 || g_proc_type == 0x200; }
+
+bool frame_thread_sent() { return g_frame_thread_sent; }
 
 bool ending() { return g_ending.load(std::memory_order_acquire) != 0; }
 
