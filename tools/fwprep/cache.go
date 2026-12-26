@@ -1046,34 +1046,25 @@ var duoCodePatches = []codePatch{
 	// cameracaptured never compiles unused Apple-ISP VideoProcessor pipelines at boot.
 	{addr: 0x1B074E658, sum: "0c5825e6a2d28ff5a0950f788d54e955d6352bf5541c68fdc7a337a6100639c0",
 		words: []uint32{0xD503201F}, keep: true},
-	// NEGATIVE RESULT (v2.3 S1): the 11 SHA-256-verified Z Fold 8 native-aspect CGSize
-	// table edits (466x736 / 669x886 in SpringBoardServices, CoverSheetKit and SpringBoard) made
-	// SpringBoardHome lay out the inner screen as a generic 6-column page (widgets clipped) instead
-	// of the Duo Home Screen. They are rolled back here with the original Duo sizes, now as a
-	// reverse patch: words are the originals, sum is the hash of the patched bytes it replaces.
-	// duo-9 refreshes these on the already-patched root without an IPSW re-import.
-	{addr: 0x199E64318, sum: "85148e189a43723c38eaf777ffea5dc72aba12c4f0bc69c2baa8233ce63c1c02",
-		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40853000}, keep: true},
-	{addr: 0x199E64338, sum: "f9222f8ca5c963fe934d9c2324baf3631eeb2f74fc65eaa2126c79e5033ae669",
-		words: []uint32{0x00000000, 0x4084E800, 0x00000000, 0x408DB800}, keep: true},
-	{addr: 0x199E64348, sum: "85148e189a43723c38eaf777ffea5dc72aba12c4f0bc69c2baa8233ce63c1c02",
-		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40853000}, keep: true},
-	{addr: 0x199E64358, sum: "f9222f8ca5c963fe934d9c2324baf3631eeb2f74fc65eaa2126c79e5033ae669",
-		words: []uint32{0x00000000, 0x4084E800, 0x00000000, 0x408DB800}, keep: true},
-	{addr: 0x1B39ACBA8, sum: "f9e497ad4bee8ca12a4d6fbd72e2205046f7c3a8b274ad24ee060248c21f3c52",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
-	{addr: 0x1B39ACCE8, sum: "85148e189a43723c38eaf777ffea5dc72aba12c4f0bc69c2baa8233ce63c1c02",
-		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40853000}, keep: true},
-	{addr: 0x1B39ACCF8, sum: "f9e497ad4bee8ca12a4d6fbd72e2205046f7c3a8b274ad24ee060248c21f3c52",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
-	{addr: 0x1B39ACD08, sum: "85148e189a43723c38eaf777ffea5dc72aba12c4f0bc69c2baa8233ce63c1c02",
-		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40853000}, keep: true},
-	{addr: 0x1B39ACD18, sum: "f9e497ad4bee8ca12a4d6fbd72e2205046f7c3a8b274ad24ee060248c21f3c52",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
-	{addr: 0x225C068D0, sum: "f9e497ad4bee8ca12a4d6fbd72e2205046f7c3a8b274ad24ee060248c21f3c52",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
-	{addr: 0x225C06928, sum: "f9e497ad4bee8ca12a4d6fbd72e2205046f7c3a8b274ad24ee060248c21f3c52",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x4084E800}, keep: true},
+	// Samsung Galaxy Z Fold 8 native-aspect Duo outer panel at crisp 3x (466x736 pt = 1398x2208
+	// @460 ppi, ratio 0.63315 vs physical 0.63286): update the 4 outer CGSize table entries in
+	// SpringBoardServices and CoverSheetKit (466x678 -> 466x736) so SpringBoardHome (screenType
+	// 31), CoverSheet, and SystemStatusUI (AxisAlignableSplitV68Cover reads _SBSCurrentCoverDisplaySize
+	// width * 3 = 1398 dynamically) keep the native Duo 4-column + vertical Dock layout with zero
+	// stretching and zero black bars.
+	//
+	// The inner panel stays at native 2007x2853 (669x951 pt) because 2007x2658 missed hardcoded
+	// inner-panel constants (SystemStatusUI AxisAlignableSplit2853_VM 0x2248ABD78 = 2853.0 and
+	// SpringBoard SBSceneRegionsUpdater 0x225C07A48/0x225C07A60 = 475.5) and broke SpringBoardHome's
+	// inner Duo layout. Upgraders from duo-7 or duo-9 both have stock 466x678 bytes here.
+	{addr: 0x199E64318, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
+		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
+	{addr: 0x199E64348, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
+		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
+	{addr: 0x1B39ACCE8, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
+		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
+	{addr: 0x1B39ACD08, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
+		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
 }
 
 // macOS 27.2.1 (26B131, MacBookAir10,1).
@@ -1696,7 +1687,7 @@ func patchCache(dir string) error {
 const (
 	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
 	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint
-	duoCachePatchVersion   = "duo-9\n"    // an iPhone Duo's (arm64e_x1 cache): 1: the phone-11 list; 2: phone 12-14 too; 9: roll back the 11 Z Fold 8 native-aspect CGSize table edits (broke the Duo Home Screen layout) to the Duo's own 466x678 / 669x951; 7: skip cameracaptured ISP shader prewarm at 0x1B074E658 with keep:true; 6: probe ISP call sites at retPC-4 and fix export trie flags/bounds; 5: probe ISP calls; 4: save the prewarm diagnostic; 3: skip cameracaptured ISP shader prewarm where its call is located by name (prewarm.go; the phone's is phone-9, by address)
+	duoCachePatchVersion   = "duo-10\n"   // an iPhone Duo's (arm64e_x1 cache): 1: the phone-11 list; 2: phone 12-14 too; 10: Z Fold 8 native-aspect outer panel (466x736 = 1398x2208 @3x, 4 outer CGSize sites) while keeping inner at native 669x951 (2007x2853); 9: rolled back v2.3 11-site edit; 7: skip cameracaptured ISP shader prewarm at 0x1B074E658 with keep:true; 6: probe ISP call sites at retPC-4 and fix export trie flags/bounds; 5: probe ISP calls; 4: save the prewarm diagnostic; 3: skip cameracaptured ISP shader prewarm where its call is located by name (prewarm.go; the phone's is phone-9, by address)
 )
 
 func refreshCachePatches(root string) error {

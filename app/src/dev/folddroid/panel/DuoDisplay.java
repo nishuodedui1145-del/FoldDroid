@@ -7,17 +7,15 @@ import android.util.DisplayMetrics;
 import android.view.Display;
 
 /**
- * The iPhone Duo's two panels (the device tree's display0 and display1): the outer one,
- * 1398 x 2034, and the inner one it unfolds to, 2007 x 2853, both at 460 pixels an inch and @3x.
- * iOS has both from boot on (fwprep's identity) and moves to the one the hinge says
+ * The iPhone Duo's two panels (the device tree's display0 and display1) on a Galaxy Z Fold 8:
+ * the outer one takes the Z Fold 8's aspect at 460 ppi (1398 x 2208, 466 x 736 pt, ratio 0.63315
+ * vs physical 0.63286, matching the 4 outer CGSize patches in fwprep's duo-10), while the inner
+ * panel stays at Duo native 2007 x 2853 (669 x 951 pt) to keep the Duo Home Screen and status bar
+ * layout intact. iOS has both from boot on (fwprep's identity) and moves to the one the hinge says
  * (MainActivity tells it the foldable's hinge and screen in use, DuoHinge), as the Duo does.
- * Each keeps the Duo's own size: SpringBoard knows the Duo's screens by their sizes in points
- * (SpringBoardHome's screen type, from the main screen's), and lays out its Home Screen, Dock
- * and status bar for them; a panel of the Android screen's shape is another screen to it, laid
- * out for no device at all. The Android screens' shapes are within a percent of the panels'.
  */
 final class DuoDisplay {
-    static final int[] OUTER = {1398, 2034}, INNER = {2007, 2853};
+    static final int[] OUTER = {1398, 2208}, INNER = {2007, 2853};
     static final String LOCK_LANDSCAPE = "duo-lock-landscape";
     static final String FILL_SCREEN = "duo-fill-screen";
     private DuoDisplay() {}

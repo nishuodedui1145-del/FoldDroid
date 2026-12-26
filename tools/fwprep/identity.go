@@ -28,9 +28,11 @@ var panels = map[string][3]int{
 	"MacBookAir10,1": {2560, 1600, 227}, // MacBook Air 13" M1
 	// iPad mini (6th generation)
 	"iPad14,1": {1488, 2266, 326}, "iPad14,2": {1488, 2266, 326},
-	// iPhone Duo: the outer panel, the one the device tree's display0 (surface-type 1) and
-	// MobileGestalt's main screen describe. The inner one is panels2's.
-	"iPhone19,4": {1398, 2034, 460},
+	// iPhone Duo on Z Fold 8: the outer panel, the one the device tree's display0
+	// (surface-type 1) and MobileGestalt's main screen describe. Keeps the Duo's 466 pt width
+	// and takes the Z Fold 8's 736 pt height (1398x2208 @3x, ratio 0.63315 vs 0.63286).
+	// The inner panel stays at native 2007x2853 in panels2.
+	"iPhone19,4": {1398, 2208, 460},
 }
 
 // The second built-in panel of a device that has one, at the first one's density: an iPhone
