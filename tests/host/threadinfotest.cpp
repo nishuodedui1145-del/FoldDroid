@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "../../kernel/identity.h"
 #include "../../kernel/ipc.h"
 #include "../../kernel/iokit.h"
 #include "../../kernel/memobj.h"
@@ -353,6 +354,7 @@ namespace identity {
 static bool g_mac = false;
 bool ios() { return !g_mac; }
 bool mac() { return g_mac; }
+const Identity& get() { static Identity id{}; return id; }
 }  // namespace identity
 
 namespace iokit {
