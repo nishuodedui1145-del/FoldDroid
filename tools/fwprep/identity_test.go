@@ -85,7 +85,7 @@ func TestWriteIdentityDevices(t *testing.T) {
 		}},
 		{"iPhone19,4", "V68AP", "V68", []string{
 			"panel_width=1398", "panel_height=2208", "panel_ppi=460",
-			"panel2_width=2007", "panel2_height=2853",
+			"panel2_width=2154", "panel2_height=2853",
 			"kern_version=Darwin Kernel Version 27.2.0: Tue Oct 13 23:50:12 PDT 2026; root:xnu-13432.52.2~7/RELEASE_ARM64_T8160",
 			"cpu_subtype=12",
 			"boot_args=display-support=3",

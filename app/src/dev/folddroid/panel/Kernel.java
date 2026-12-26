@@ -291,11 +291,17 @@ final class Kernel {
             cmd.add("--touch-rotate");
             cmd.add("0");
         }
-        if (device == Device.DUO && !extra.contains("--panel")) {
-            // Z Fold 8 native-aspect outer panel at 460 ppi (466x736 pt = 1398x2208 @3x);
-            // inner panel stays at Duo native 2007x2853. --panel in ikernel.args still wins.
-            cmd.add("--panel");
-            cmd.add(DuoDisplay.OUTER[0] + "x" + DuoDisplay.OUTER[1] + "@460");
+        if (device == Device.DUO) {
+            // Z Fold 8 native-aspect outer (1398x2208@460) and inner (2154x2853) panels;
+            // explicit --panel / --panel2 in ikernel.args still win.
+            if (!extra.contains("--panel")) {
+                cmd.add("--panel");
+                cmd.add(DuoDisplay.OUTER[0] + "x" + DuoDisplay.OUTER[1] + "@460");
+            }
+            if (!extra.contains("--panel2")) {
+                cmd.add("--panel2");
+                cmd.add(DuoDisplay.INNER[0] + "x" + DuoDisplay.INNER[1]);
+            }
         }
         boolean cpuDisplay = gpu.isEmpty() || gpu.contains("--gpu-only");
         if (cpuDisplay && !safe && program.isEmpty() && !Gpu.cpuAllowed(c, home)
