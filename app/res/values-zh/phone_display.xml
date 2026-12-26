@@ -29,5 +29,5 @@
     <string name="settings_duo_lock_landscape">锁定宿主窗口为横屏</string>
     <string name="settings_duo_lock_landscape_detail">在 iPhone Duo 展开内屏时固定 Android 窗口为横屏，仅由重力驱动 iOS 旋转；折叠外屏保持正常竖屏。</string>
     <string name="settings_duo_fill_screen">铺满全屏（消除黑边）</string>
-    <string name="settings_duo_fill_screen_detail">轻微拉伸画面（约 7%–8%）以填满三星内外屏黑边，触控坐标保持精准对齐。</string>
+    <string name="settings_duo_fill_screen_detail" formatted="false">轻微拉伸画面（约 7%–8%）以填满三星内外屏黑边，触控坐标保持精准对齐。</string>
 </resources>
