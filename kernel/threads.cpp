@@ -909,9 +909,49 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   return trap::Sys::ok(a[3]);
 }
 
+namespace {
+
+void finish_exiting_worker(uint64_t stack_base_arg, uint64_t stack_size_arg) {
+  Worker* w = t_worker;
+  if (!w) return;
+  t_worker = nullptr;
+  t_constrained_worker = false;
+  WakeBatch batch;
+  {
+    Hold h(g_wq_lock);
+    if (w->constrained) {
+      --g_constrained;
+      if (!w->blocked) g_active_constrained.fetch_sub(1, std::memory_order_seq_cst);
+      w->constrained = false;
+      w->blocked = false;
+    }
+    if (g_nworkers > 0) --g_nworkers;
+    Request rq;
+    if (take_pending(rq)) start_worker(rq, &batch);
+  }
+  batch.flush();
+  if (w->stack_base && w->map_size) {
+    const uint64_t w_lo = w->stack_base;
+    const uint64_t w_hi = w->stack_base + w->map_size;
+    vm::deallocate(w_lo, w->map_size);
+    if (stack_base_arg && stack_size_arg &&
+        stack_base_arg >= w_lo && stack_base_arg < w_hi &&
+        stack_size_arg > w_hi - stack_base_arg) {
+      vm::deallocate(w_hi, stack_size_arg - (w_hi - stack_base_arg));
+    }
+  }
+  delete w;
+}
+
+}  // namespace
+
 // bsdthread_terminate(stackaddr, size, kthport, sem)
 trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a) {
-  if (a[0] && a[1]) vm::deallocate(a[0], a[1]);
+  const bool defer_worker_stack =
+      t_worker && gettid() != getpid() && t_worker->stack_base && t_worker->map_size &&
+      a[0] && a[1] && a[0] >= t_worker->stack_base &&
+      a[0] < t_worker->stack_base + t_worker->map_size;
+  if (!defer_worker_stack && a[0] && a[1]) vm::deallocate(a[0], a[1]);
   if (a[3]) ipc::semaphore_signal(static_cast<uint32_t>(a[3]), false);
   // Destroy the dying thread's actual kThread port by its stable key so its adopted
   // voucher and port are released even if the guest dropped its original send-right name,
@@ -933,19 +973,7 @@ trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a) {
       pause();
     }
   }
-  if (t_worker && t_worker->constrained) {
-    {
-      Hold h(g_wq_lock);
-      if (t_worker->constrained) {
-        --g_constrained;
-        if (!t_worker->blocked) g_active_constrained.fetch_sub(1, std::memory_order_seq_cst);
-        t_worker->constrained = false;
-        t_worker->blocked = false;
-      }
-    }
-    t_constrained_worker = false;
-    if (g_npending_atomic.load(std::memory_order_seq_cst) > 0) wake_pending_after_block();
-  }
+  finish_exiting_worker(defer_worker_stack ? a[0] : 0, defer_worker_stack ? a[1] : 0);
   thread_retire();
   pthread_exit(nullptr);
 }
