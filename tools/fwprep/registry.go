@@ -1195,7 +1195,7 @@ const macRegistryVersion = "mac-13\n"
 const padRegistryVersion = "pad-12\n"
 
 // And of an iPhone Duo's.
-const duoRegistryVersion = "duo-7\n" // duo-7: upstream registry changes since duo-6 (EDR headroom clamp et al.) reach a Duo tree too
+const duoRegistryVersion = "duo-8\n" // duo-8: rewrite stale Duo identity/registry to match current panels/panels2
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {
