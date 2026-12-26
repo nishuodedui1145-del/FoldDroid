@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -67,11 +68,13 @@ final class SamsungHingeLog {
         final int angleDeg;      // 0..180, or -1 if not an angle line
         final long timestampNs;  // boottime ns, or -1
         final int deviceMode;    // 0 (unshut), 1 (shut), or -1
+        final boolean primary;   // true for folding_angle/lid_angle_fusion; false for lagged hinge_angle
 
-        ParsedLine(int angleDeg, long timestampNs, int deviceMode) {
+        ParsedLine(int angleDeg, long timestampNs, int deviceMode, boolean primary) {
             this.angleDeg = angleDeg;
             this.timestampNs = timestampNs;
             this.deviceMode = deviceMode;
+            this.primary = primary;
         }
     }
 
@@ -88,7 +91,7 @@ final class SamsungHingeLog {
                 try {
                     long ts = Long.parseLong(m.group(1));
                     int deg = Math.max(0, Math.min(180, Integer.parseInt(m.group(2))));
-                    return new ParsedLine(deg, ts, -1);
+                    return new ParsedLine(deg, ts, -1, true);
                 } catch (NumberFormatException ignored) {
                 }
             }
@@ -96,7 +99,7 @@ final class SamsungHingeLog {
             if (dm.find()) {
                 try {
                     int mode = Integer.parseInt(dm.group(1));
-                    return new ParsedLine(-1, -1L, mode);
+                    return new ParsedLine(-1, -1L, mode, true);
                 } catch (NumberFormatException ignored) {
                 }
             }
@@ -108,7 +111,7 @@ final class SamsungHingeLog {
                 try {
                     long ts = Long.parseLong(m.group(1));
                     int deg = Math.max(0, Math.min(180, Integer.parseInt(m.group(2))));
-                    return new ParsedLine(deg, ts, -1);
+                    return new ParsedLine(deg, ts, -1, true);
                 } catch (NumberFormatException ignored) {
                 }
             }
@@ -120,7 +123,7 @@ final class SamsungHingeLog {
                 try {
                     long ts = Long.parseLong(m.group(1));
                     int deg = Math.max(0, Math.min(180, Integer.parseInt(m.group(2))));
-                    return new ParsedLine(deg, ts, -1);
+                    return new ParsedLine(deg, ts, -1, false);
                 } catch (NumberFormatException ignored) {
                 }
             }
@@ -284,6 +287,7 @@ final class SamsungHingeLog {
 
     private void runReader(int gen, InputStream in, Runnable kill, String backend) {
         boolean loggedFirstSample = false;
+        long lastPrimaryMs = 0L;
         try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
@@ -293,6 +297,13 @@ final class SamsungHingeLog {
                 ParsedLine parsed = parseLine(line);
                 if (parsed == null) continue;
                 if (parsed.angleDeg >= 0) {
+                    long nowMs = SystemClock.uptimeMillis();
+                    if (parsed.primary) {
+                        lastPrimaryMs = nowMs;
+                    } else if (lastPrimaryMs > 0L && (nowMs - lastPrimaryMs) < 500L) {
+                        // Drop lagged hinge_angle while primary folding_angle/lid_angle_fusion is active.
+                        continue;
+                    }
                     if (!loggedFirstSample) {
                         loggedFirstSample = true;
                         Log.i(TAG, "SamsungHingeLog (" + backend + "): first continuous sample deg=" + parsed.angleDeg);
