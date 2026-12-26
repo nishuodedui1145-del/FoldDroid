@@ -22,15 +22,26 @@ import android.os.SystemClock;
  * that iOS reaches its swap where Android moves to the other screen: with the folded screen in
  * use, 0 to 84 up to where Android left it last; with the unfolded one, 86 to 180 from where
  * Android left it last. Each transition then plays on the screen that shows it, and iOS ends
- * it on the panel of the screen in use (PanelLink.hinge). On foldables whose unprivileged
- * TYPE_HINGE_ANGLE only emits quantized steps (0/90/180, e.g. Samsung Galaxy Z Fold 8),
- * half-fold readings are ignored while stationary so SpringBoard never freezes dimmed mid-fold,
- * and a short ease-out animation plays across each actual screen switch.
+ * it on the panel of the screen in use (PanelLink.hinge).
+ *
+ * On foldables whose unprivileged TYPE_HINGE_ANGLE only emits quantized steps (0/90/180, e.g.
+ * Samsung Galaxy Z Fold 8), the angle is played in phases instead of being taken literally:
+ * a closing from flat starts on the inner screen (180 -> 124 over 200 ms), a half-open pause
+ * rebounds to flat after 550 ms so Flex Mode never stays dimmed, and the screen switch holds
+ * the swap angle (84 / 86) until the new screen's first surface frame; only then does the
+ * settle animation play (84 -> 0 closing over 300 ms, 86 -> 180 opening over 340 ms). The
+ * kernel's device state stays partly open (2) at mid-transition angles, so SpringBoard plays
+ * the angle-driven fold animation instead of snapping shut.
  */
 final class DuoHinge implements SensorEventListener {
     /** SpringBoard's swap (swapDegreesForContinuousLiveStyle), and the angles told either side of it. */
     private static final float SWAP = 85f, OUTER_TO = SWAP - 1, INNER_FROM = SWAP + 1;
-    private static final long ANIM_MS = 240L, ANIM_STEP_MS = 16L;
+    private static final long ANIM_STEP_MS = 16L;
+    /** Quantized (0/90/180-only) sensors: the closing start, flex rebound and after-switch settles. */
+    private static final long CLOSE_START_MS = 200L, REBOUND_MS = 220L;
+    private static final long SETTLE_CLOSE_MS = 300L, SETTLE_OPEN_MS = 340L;
+    private static final long FLEX_RECOVER_MS = 550L, SETTLE_FALLBACK_MS = 260L;
+    private static final float CLOSE_START_TO = 124f;
 
     private final Context context;
     private final SensorManager manager;
@@ -48,13 +59,16 @@ final class DuoHinge implements SensorEventListener {
     private boolean animating;
     private int animScreen = -1;
     private float animFrom, animTo, animAngle;
-    private long animStartMs;
+    private long animStartMs, animMs = CLOSE_START_MS;
+    private boolean pendingSettle;  // the host moved screens: hold the swap angle for its first frame
+    private boolean halfOpen;       // closing began on the inner screen and it is still there
+    private boolean flexPending;    // flexRecover is waiting for the half-open pause
 
     private final Runnable animStep = new Runnable() {
         @Override
         public void run() {
             if (!animating) return;
-            float t = (SystemClock.uptimeMillis() - animStartMs) / (float) ANIM_MS;
+            float t = (SystemClock.uptimeMillis() - animStartMs) / (float) animMs;
             if (t >= 1f) {
                 animating = false;
                 animAngle = animTo;
@@ -64,6 +78,27 @@ final class DuoHinge implements SensorEventListener {
             animAngle = DuoTurns.easeOutAngle(animFrom, animTo, t);
             changed.run();
             handler.postDelayed(this, ANIM_STEP_MS);
+        }
+    };
+
+    /** Flex Mode: the half-open pause did not turn into a screen switch: rebound to flat. */
+    private final Runnable flexRecover = new Runnable() {
+        @Override
+        public void run() {
+            flexPending = false;
+            if (continuous || pendingSettle || !halfOpen) return;
+            if (!DuoDisplay.onUnfoldedScreen(context) || degrees != 90f) return;
+            halfOpen = false;
+            startAnim(1, animAngle, 180f, REBOUND_MS);
+            changed.run();
+        }
+    };
+
+    /** The new screen's surface did not report its first frame in time: settle anyway. */
+    private final Runnable settleFallback = new Runnable() {
+        @Override
+        public void run() {
+            if (pendingSettle) settle();
         }
     };
 
@@ -81,7 +116,7 @@ final class DuoHinge implements SensorEventListener {
     }
 
     void stop() {
-        cancelAnim();
+        cancelQuantized();
         if (!listening) return;
         manager.unregisterListener(this);
         listening = false;
@@ -90,9 +125,53 @@ final class DuoHinge implements SensorEventListener {
         lastScreen = -1;
     }
 
-    private void cancelAnim() {
+    /** Cancels the quantized path's animations and pending timers. */
+    private void cancelQuantized() {
         handler.removeCallbacks(animStep);
+        handler.removeCallbacks(flexRecover);
+        handler.removeCallbacks(settleFallback);
         animating = false;
+        pendingSettle = false;
+        halfOpen = false;
+        flexPending = false;
+    }
+
+    private void cancelFlex() {
+        handler.removeCallbacks(flexRecover);
+        flexPending = false;
+    }
+
+    private void startAnim(int screen, float from, float to, long ms) {
+        handler.removeCallbacks(animStep);
+        animScreen = screen;
+        animFrom = from;
+        animTo = to;
+        animAngle = from;
+        animMs = ms;
+        animStartMs = SystemClock.uptimeMillis();
+        animating = true;
+        handler.postDelayed(animStep, ANIM_STEP_MS);
+    }
+
+    /**
+     * The new screen's surface has its first settled frame (MainActivity.duoSurfaceSettled):
+     * play the ease-out settle from the swap angle to the screen's end (84 -> 0 closing,
+     * 86 -> 180 opening) so the whole transition is visible on the screen that now shows it.
+     */
+    void onSurfaceSettled() {
+        if (continuous) return;
+        int screen = DuoDisplay.onUnfoldedScreen(context) ? 1 : 0;
+        if (screen != lastScreen) told(screen == 1);  // arm pendingSettle if not seen yet
+        if (pendingSettle && animScreen == screen) settle();
+    }
+
+    private void settle() {
+        pendingSettle = false;
+        handler.removeCallbacks(settleFallback);
+        boolean open = animScreen == 1;
+        startAnim(animScreen, open ? INNER_FROM : OUTER_TO, open ? 180f : 0f,
+                open ? SETTLE_OPEN_MS : SETTLE_CLOSE_MS);
+        changed.run();
     }
 
     /**
@@ -100,20 +179,28 @@ final class DuoHinge implements SensorEventListener {
      * or the outer one. Where Android moves to the other screen, the angle it does so at is kept.
      */
     float told(boolean inner) {
-        int screen = DuoDisplay.onUnfoldedScreen(context) ? 1 : 0;
+        int screen = inner ? 1 : 0;
         if (!continuous) {
-            if (lastScreen >= 0 && screen != lastScreen) {
-                cancelAnim();
+            if (lastScreen < 0) {
+                lastScreen = screen;
+                return inner ? 180f : 0f;
+            }
+            if (screen != lastScreen) {
+                // The host moved to the other screen: hold the swap angle until that screen's
+                // surface has its first settled frame (onSurfaceSettled), then settle.
+                cancelQuantized();
+                lastScreen = screen;
                 animScreen = screen;
                 animFrom = screen == 1 ? INNER_FROM : OUTER_TO;
                 animTo = screen == 1 ? 180f : 0f;
                 animAngle = animFrom;
-                animStartMs = SystemClock.uptimeMillis();
-                animating = true;
-                handler.postDelayed(animStep, ANIM_STEP_MS);
+                pendingSettle = true;
+                handler.postDelayed(settleFallback, SETTLE_FALLBACK_MS);
+                return Math.round(animAngle);
             }
-            lastScreen = screen;
+            if (pendingSettle) return Math.round(animAngle);
             if (animating && animScreen == screen) return Math.round(animAngle);
+            if (screen == 1 && halfOpen) return Math.round(animAngle);
             return inner ? 180f : 0f;
         }
         float d = degrees;
@@ -131,6 +218,30 @@ final class DuoHinge implements SensorEventListener {
         return Math.round(d * OUTER_TO / opensAt);
     }
 
+    /** Quantized sensor angles drive the phases (a continuous sensor keeps its own path above). */
+    private void quantizedAngleChanged() {
+        if (continuous) return;
+        int screen = DuoDisplay.onUnfoldedScreen(context) ? 1 : 0;
+        if (screen != 1 || screen != lastScreen || pendingSettle) return;
+        if (degrees == 90f) {
+            if (!animating && !halfOpen && !flexPending) {
+                // Closing began on the inner screen: start Duo's live fold-closing shrink now.
+                halfOpen = true;
+                startAnim(1, 180f, CLOSE_START_TO, CLOSE_START_MS);
+                flexPending = true;
+                handler.postDelayed(flexRecover, FLEX_RECOVER_MS);
+            }
+        } else if (degrees >= 180f) {
+            // Reopened before the screen switch: rebound to flat instead of staying dimmed.
+            // While the after-switch settle is playing (halfOpen false) it is left to finish.
+            cancelFlex();
+            if (halfOpen) {
+                halfOpen = false;
+                startAnim(1, animAngle, 180f, REBOUND_MS);
+            }
+        }
+    }
+
     @Override
     public void onSensorChanged(SensorEvent e) {
         float d = Math.max(0f, Math.min(180f, Math.round(e.values[0])));
@@ -138,9 +249,10 @@ final class DuoHinge implements SensorEventListener {
         degrees = d;
         if (!continuous && DuoTurns.isContinuousHingeSample(d)) {
             continuous = true;
-            cancelAnim();
+            cancelQuantized();
         }
-        if (continuous) changed.run();
+        if (!continuous) quantizedAngleChanged();
+        changed.run();
     }
 
     @Override

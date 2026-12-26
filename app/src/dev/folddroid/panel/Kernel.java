@@ -202,8 +202,10 @@ final class Kernel {
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--torch-socket");
         cmd.add(TorchLink.socketPath(c).getPath());
-        // Let iOS own its Bluetooth switch even before Android grants radio access.
-        boolean bluetooth = device.iphone() && !safe && BluetoothLink.supported(c);
+        // Let iOS own its Bluetooth switch even before Android grants radio access. An iPhone
+        // Duo's 24B91034 bluetoothd speaks vendor HCI that is not implemented yet (it restarts
+        // every ~23 s and floods ikernel.log), so its Android BT socket is not opened.
+        boolean bluetooth = device == Device.PHONE && !safe && BluetoothLink.supported(c);
         boolean regularPhone = device == Device.PHONE && bluetooth && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
         CarPlay.configure(c, regularPhone && carPlay == BootStats.CarPlayMode.DISPLAY);
         if (bluetooth) {
@@ -288,6 +290,19 @@ final class Kernel {
             cmd.add(macPanelSpec);
             cmd.add("--touch-rotate");
             cmd.add("0");
+        }
+        if (device == Device.DUO) {
+            // The Duo's panels take the Z Fold 8's aspect at the Duo's own 460 ppi: 466x736 pt
+            // outer and 669x886 pt inner (DuoDisplay). SpringBoard lays out its Duo Home Screen
+            // by these point sizes; --panel/--panel2 in ikernel.args still wins when given.
+            if (!extra.contains("--panel")) {
+                cmd.add("--panel");
+                cmd.add(DuoDisplay.OUTER[0] + "x" + DuoDisplay.OUTER[1] + "@460");
+            }
+            if (!extra.contains("--panel2")) {
+                cmd.add("--panel2");
+                cmd.add(DuoDisplay.INNER[0] + "x" + DuoDisplay.INNER[1]);
+            }
         }
         boolean cpuDisplay = gpu.isEmpty() || gpu.contains("--gpu-only");
         if (cpuDisplay && !safe && program.isEmpty() && !Gpu.cpuAllowed(c, home)

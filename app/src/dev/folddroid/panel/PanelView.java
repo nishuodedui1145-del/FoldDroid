@@ -104,7 +104,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private final boolean mac;
     private final boolean duo;  // an iPhone Duo's (DuoDisplay)
     private boolean duoFixedLandscape;
-    private boolean duoFillScreen;
     private int[] duoPanel;     // guarded by lock: the Duo's panel the screen in use shows (DuoDisplay.shown)
     private long otherPanelSince;  // guarded by lock: since when the other panel's pictures alone come; 0: not
     private Bitmap otherFrame;     // guarded by lock: the other panel's last picture, kept through the grace
@@ -405,7 +404,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         touchMouse = mac ? new MacTouchMouse(slop, this::sendContacts) : null;
         duo = device == Device.DUO;
         duoFixedLandscape = duo && DuoDisplay.fixedLandscapeActive(context);
-        duoFillScreen = duo && DuoDisplay.fillScreen(context);
         phoneDisplayPrefs = device == Device.PHONE
                 ? context.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE) : null;
         macTouchPrefs = mac ? context.getSharedPreferences("panel", Context.MODE_PRIVATE) : null;
@@ -635,12 +633,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (duoFixedLandscape == enabled) return;
         duoFixedLandscape = enabled;
         syncRotation();
-    }
-
-    void setDuoFillScreen(boolean enabled) {
-        if (duoFillScreen == enabled) return;
-        duoFillScreen = enabled;
-        if (getWidth() > 0 && getHeight() > 0) layoutScreen(getWidth(), getHeight());
     }
 
     private int toldTurns;    // guarded by lock: the device's, which iOS is told (PanelLink)
@@ -1001,12 +993,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             w = frameWidth;
             h = frameHeight;
         } else if (!watch && !mac && zoomButton == null
-                && ((duo && duoFillScreen)
-                    || Math.abs(width / displayAspect - height) <= width / (duo ? 80f : 320f)
+                && (Math.abs(width / displayAspect - height) <= width / (duo ? 80f : 320f)
                     || (aboveNavigationBar && PhoneDisplay.navigationSeam(width, height, w)))) {
             // A guest height rounded to an even point can leave a hairline at either edge. An
-            // iPhone Duo's panels keep their own sizes, within a percent of the foldable's
-            // screens' shapes: they fill them too.
+            // iPhone Duo's panels take the foldable's screens' shapes within 0.05% at 3x: they
+            // fill them with the hairline snap and no stretching.
             w = width;
             h = height;
         }

@@ -7,19 +7,19 @@ import android.util.DisplayMetrics;
 import android.view.Display;
 
 /**
- * The iPhone Duo's two panels (the device tree's display0 and display1): the outer one,
- * 1398 x 2034, and the inner one it unfolds to, 2007 x 2853, both at 460 pixels an inch and @3x.
+ * The iPhone Duo's two panels (the device tree's display0 and display1) on a Galaxy Z Fold 8:
+ * the outer one, 1398 x 2208, and the inner one it unfolds to, 2007 x 2658, both at 460 pixels
+ * an inch and @3x (466 x 736 and 669 x 886 points).
  * iOS has both from boot on (fwprep's identity) and moves to the one the hinge says
  * (MainActivity tells it the foldable's hinge and screen in use, DuoHinge), as the Duo does.
- * Each keeps the Duo's own size: SpringBoard knows the Duo's screens by their sizes in points
- * (SpringBoardHome's screen type, from the main screen's), and lays out its Home Screen, Dock
- * and status bar for them; a panel of the Android screen's shape is another screen to it, laid
- * out for no device at all. The Android screens' shapes are within a percent of the panels'.
+ * SpringBoard knows the Duo's screens by their sizes in points (SpringBoardHome's screen type,
+ * from the main screen's), and lays out its Home Screen, Dock and status bar for them. These
+ * sizes are the Z Fold 8's own screens' shapes (1248 x 1972, 2448 x 1848) within 0.05%: the
+ * Duo layout fills the screen with no stretching and no black bars.
  */
 final class DuoDisplay {
-    static final int[] OUTER = {1398, 2034}, INNER = {2007, 2853};
+    static final int[] OUTER = {1398, 2208}, INNER = {2007, 2658};
     static final String LOCK_LANDSCAPE = "duo-lock-landscape";
-    static final String FILL_SCREEN = "duo-fill-screen";
     private DuoDisplay() {}
 
     /** Whether the Duo host Android window stays locked to landscape (default on). */
@@ -34,15 +34,6 @@ final class DuoDisplay {
     /** Fixed landscape applies only on the unfolded inner screen; the folded outer screen stays upright. */
     static boolean fixedLandscapeActive(Context c) {
         return lockLandscape(c) && onUnfoldedScreen(c);
-    }
-
-    /** Whether the Duo display stretches slightly (~7-8%) to fill the host screen without black bars. */
-    static boolean fillScreen(Context c) {
-        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(FILL_SCREEN, false);
-    }
-
-    static void setFillScreen(Context c, boolean enabled) {
-        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(FILL_SCREEN, enabled).apply();
     }
 
     /** Whether the screen in use is the unfolded one (DuoTurns.unfoldedScreen). */

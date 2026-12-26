@@ -288,7 +288,7 @@ struct Controller {
         break;
       default: {
         static std::atomic<unsigned> unknown_logged{0};
-        if (unknown_logged.fetch_add(1, std::memory_order_relaxed) < 32)
+        if (unknown_logged.fetch_add(1, std::memory_order_relaxed) < 18)
           logf("ikernel: bt unknown HCI opcode=0x%04x len=%u", opcode, n);
         status = 1;  // Unknown HCI Command
         break;
@@ -1024,7 +1024,7 @@ void* serve(void* opaque) {
       // Capture the first two boots through vendor setup, without payloads.
       // The 1518 crash occurred beyond the nine-command log window.
       static std::atomic<unsigned> sessions{0};
-      trace_left = sessions.fetch_add(1, std::memory_order_relaxed) < 2 ? 128 : 9;
+      trace_left = sessions.fetch_add(1, std::memory_order_relaxed) == 0 ? 64 : 0;
     }
     if (duo_setup) {
       ++command_count;

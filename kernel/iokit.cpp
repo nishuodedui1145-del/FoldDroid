@@ -4610,13 +4610,17 @@ void send_device_state(uint64_t time_ns) {
 // (`screen`: 1 the folded one, 2 the unfolded one), shut with the folded screen and partly
 // open or flat by the angle with the unfolded one: SpringBoard plays a fold's transition by
 // the angle alone, and the panel it ends on is the state's. Sent when it changes.
+//
+// The panel link's display follows the host's screen in use at once (`hinged` below). The
+// device state is kept partly open (2) while a transition angle is mid-way rather than
+// jumping to shut the moment the folded screen is in use, so SpringBoard plays the angle's
+// fold animation instead of snapping: it settles to shut at <=15 degrees and flat at >=165.
 void device_state_from_hinge(double degrees, int screen, uint64_t time_ns) {
-  const uint8_t hinge = screen == 1 ? 1 : degrees >= 150 ? 3 : screen == 2 || degrees >= 30 ? 2 : 1;
+  const int active_display = screen == 1 ? 0 : screen == 2 ? 1 : (degrees < 30 ? 0 : 1);
+  if (g_displays) g_displays->hinged.store(active_display, std::memory_order_release);
+  const uint8_t hinge = degrees <= 15 ? 1 : degrees >= 165 ? 3 : 2;
   if (hinge == g_state_hinge) return;
   g_state_hinge = hinge;
-  // The panel the host's screen in use is (the app keeps the angle on its side): the link
-  // shows it from the compositor's next picture of either display on.
-  if (g_displays) g_displays->hinged.store(hinge == 1 ? 0 : 1, std::memory_order_release);
   send_device_state(time_ns);
 }
 

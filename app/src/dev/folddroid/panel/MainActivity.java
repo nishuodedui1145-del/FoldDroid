@@ -1409,6 +1409,9 @@ public class MainActivity extends Activity {
 
     void duoSurfaceSettled(PanelView view) {
         if (!duo || view != panel) return;
+        // The new screen's surface has its first settled frame: let DuoHinge play the settle
+        // animation from the held swap angle (84 -> 0 closing, 86 -> 180 opening).
+        if (duoHinge != null) duoHinge.onSurfaceSettled();
         rateCheck.cancel();
         nextRateCheck = 0;
         syncDisplayRefreshRate();
@@ -1579,7 +1582,6 @@ public class MainActivity extends Activity {
         syncDisplayRefreshRate();
         followDuoFold();
         syncDuoFixedLandscape();
-        if (duo && panel != null) panel.setDuoFillScreen(DuoDisplay.fillScreen(this));
         if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());
         if (mic != null) mic.focus(hasWindowFocus() && !isInPictureInPictureMode());
         if (mac && panel != null) panel.reloadMacPrefs();
