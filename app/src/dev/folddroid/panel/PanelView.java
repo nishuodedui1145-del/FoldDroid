@@ -1516,6 +1516,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** The GPU draws above the SurfaceView canvas. Keep the button in the window above both. */
     View withZoomButton() {
+        if (zoomButton == null) return this;
         FrameLayout all = new FrameLayout(getContext());
         // The view that got the first finger keeps the whole gesture, even over the button.
         all.setMotionEventSplittingEnabled(false);

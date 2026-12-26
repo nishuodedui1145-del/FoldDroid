@@ -550,7 +550,7 @@ public class MainActivity extends Activity {
         } else {
             // Physical keys must reach dispatchKeyEvent before an Android IME.
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
-            if (device == Device.PAD || device == Device.DUO || device == Device.HOMEVIEW) content = panel.withZoomButton();
+            if (device == Device.PAD || device == Device.HOMEVIEW) content = panel.withZoomButton();
             else content = Build.VERSION.SDK_INT >= 30 ? aboveNavigationBar(panel) : panel;
             if (tv) content = withTvControls(panel, content);
         }
