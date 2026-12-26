@@ -1289,13 +1289,14 @@ final class CameraLink implements Closeable {
                         });
                         return;
                     }
-                    byte[] frame;
+                    byte[] decoded;
                     try {
-                        frame = CameraJpeg.decodeToNv12Frame(jpeg, wireW, wireH, rotation, ts);
+                        decoded = CameraJpeg.decodeToNv12Frame(jpeg, wireW, wireH, rotation, ts);
                     } catch (OutOfMemoryError e) {
                         Log.w("iDroidCamera", "OOM decoding Camera2 JPEG still (" + jpeg.length + " B)", e);
-                        frame = null;
+                        decoded = null;
                     }
+                    final byte[] frame = decoded;
                     if (current != client || closed) {
                         handler.post(() -> {
                             busy = false;
