@@ -17,7 +17,7 @@ import android.view.Display;
  * DuoHinge), as the Duo does.
  */
 final class DuoDisplay {
-    static final int[] OUTER = {1398, 2208}, INNER = {2007, 2853};
+    static final int[] OUTER = {1398, 2208}, INNER = {2154, 2853};
     static final String LOCK_LANDSCAPE = "duo-lock-landscape";
     static final String FILL_SCREEN = "duo-fill-screen";
     private DuoDisplay() {}

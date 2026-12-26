@@ -1678,6 +1678,23 @@ void load() {
     corner.s += u32(scale).s;
     set_prop(product->props, "display-corner-radius", std::move(corner));
   }
+  // iPhone Duo's dispsec carries static canvas-width / canvas-height in registry.bin (2007x2853);
+  // IOMobileFramebufferOpen reads them and IOMFBDisplay::set_physical_and_canvas_sizes() picks
+  // sizes[count - 1] (the canvas size) over GetDisplaySize(). Keep them synced with panel2 so
+  // SpringBoard's FBSDisplayConfiguration.bounds matches the patched inner screenType (32).
+  if (panel_width(1) && panel_height(1)) {
+    auto u32 = [](uint32_t v) {
+      Value d;
+      d.t = Value::kData;
+      d.s.assign(reinterpret_cast<const char*>(&v), 4);
+      return d;
+    };
+    for (auto& n : g_nodes) {
+      if (n.name != "dispsec") continue;
+      if (n.props.get("canvas-width")) set_prop(n.props, "canvas-width", u32(panel_width(1)));
+      if (n.props.get("canvas-height")) set_prop(n.props, "canvas-height", u32(panel_height(1)));
+    }
+  }
   sync_display_timing();
   configure_platform();
   size_disk();
