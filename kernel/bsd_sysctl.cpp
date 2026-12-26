@@ -141,10 +141,51 @@ const Entry kHwOptionalEntries[] = {
 constexpr int kHwOptionalCount = sizeof kHwOptionalEntries / sizeof kHwOptionalEntries[0];
 constexpr int kHwOptionalBase = 0x1800;
 
+constexpr uint64_t fnv1a_hash(const char* s, size_t len) {
+  uint64_t h = 14695981039346656037ULL;
+  for (size_t i = 0; i < len; ++i) {
+    h ^= static_cast<unsigned char>(s[i]);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+template <size_t kCap>
+struct NameTable {
+  struct Slot {
+    const Entry* entry = nullptr;
+    size_t len = 0;
+    uint64_t hash = 0;
+  };
+  Slot slots[kCap]{};
+
+  void insert(const Entry& e) {
+    const size_t len = strlen(e.name);
+    const uint64_t h = fnv1a_hash(e.name, len);
+    size_t idx = h & (kCap - 1);
+    while (slots[idx].entry) idx = (idx + 1) & (kCap - 1);
+    slots[idx] = {&e, len, h};
+  }
+
+  const Entry* find(const char* n, size_t len) const {
+    const uint64_t h = fnv1a_hash(n, len);
+    size_t idx = h & (kCap - 1);
+    while (const Entry* e = slots[idx].entry) {
+      if (slots[idx].hash == h && slots[idx].len == len && memcmp(e->name, n, len) == 0)
+        return e;
+      idx = (idx + 1) & (kCap - 1);
+    }
+    return nullptr;
+  }
+};
+
 const Entry* by_hw_optional_name(const char* n, size_t len) {
-  for (const auto& e : kHwOptionalEntries)
-    if (strlen(e.name) == len && memcmp(e.name, n, len) == 0) return &e;
-  return nullptr;
+  static const struct HwOptTable : NameTable<128> {
+    HwOptTable() {
+      for (const auto& e : kHwOptionalEntries) insert(e);
+    }
+  } kTable;
+  return kTable.find(n, len);
 }
 
 const Entry kEntries[] = {
@@ -303,10 +344,13 @@ bool entry_visible(const Entry& e) {
 
 const Entry* by_name(const char* n, size_t len) {
   if (const Entry* e = by_hw_optional_name(n, len)) return e;
-  for (const auto& e : kEntries)
-    if (strlen(e.name) == len && memcmp(e.name, n, len) == 0)
-      return entry_visible(e) ? &e : nullptr;
-  return nullptr;
+  static const struct EntryNameTable : NameTable<512> {
+    EntryNameTable() {
+      for (const auto& e : kEntries) insert(e);
+    }
+  } kTable;
+  const Entry* e = kTable.find(n, len);
+  return (e && entry_visible(*e)) ? e : nullptr;
 }
 
 const Entry* by_oid(const int* oid, unsigned n) {
