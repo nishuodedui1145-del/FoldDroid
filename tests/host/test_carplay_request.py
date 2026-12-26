@@ -10,19 +10,19 @@ from test_wifi_link import PANEL, STUBS as WIFI_STUBS
 
 
 STUBS = dict(WIFI_STUBS)
-del STUBS["dev.idroid.panel.CarPlay"]
+del STUBS["dev.folddroid.panel.CarPlay"]
 STUBS.update({
-    "dev.idroid.panel.Device": """
+    "dev.folddroid.panel.Device": """
         static final Device PHONE = new Device();
         static Device current(android.content.Context c) { return PHONE; }
     """,
-    "dev.idroid.panel.BluetoothLink": "static boolean supported(android.content.Context c) { return true; }",
-    "dev.idroid.panel.WifiLink": """
+    "dev.folddroid.panel.BluetoothLink": "static boolean supported(android.content.Context c) { return true; }",
+    "dev.folddroid.panel.WifiLink": """
         static int announced;
         static void refresh() { announced = CarPlay.requestSession(); }
         static java.io.File socketPath(android.content.Context c) { return new java.io.File("unused"); }
     """,
-    "dev.idroid.panel.LocationLink": """
+    "dev.folddroid.panel.LocationLink": """
         static int routeChanges;
         static void onCarPlayRouteChanged() { ++routeChanges; }
     """,
@@ -189,7 +189,7 @@ STUBS["android.net.ConnectivityManager"] = STUBS["android.net.ConnectivityManage
     }
 """
 
-DRIVER = """package dev.idroid.panel;
+DRIVER = """package dev.folddroid.panel;
 import android.content.Context;
 import android.net.*;
 import android.net.ConnectivityManager.NetworkCallback;
@@ -605,7 +605,7 @@ class CarPlayRequestTest(unittest.TestCase):
                        ("CarPlay", "CarPlayRoute", "BluetoothHandoff", "LocalSocketInput")]
             subprocess.run(["javac", "--release", "8", "-Xlint:-options", "-d", tmp,
                             *folder.glob("*.java"), *sources], check=True)
-            subprocess.run(["java", "-cp", tmp, "dev.idroid.panel.RequestReplay"], check=True, timeout=15)
+            subprocess.run(["java", "-cp", tmp, "dev.folddroid.panel.RequestReplay"], check=True, timeout=15)
 
     def test_stop_shuts_down_blocked_bind_listener(self):
         stubs = dict(STUBS)
@@ -678,7 +678,7 @@ class CarPlayRequestTest(unittest.TestCase):
                 if (l != null && l.fd == fd && how == OsConstants.SHUT_RDWR) l.woken.countDown();
             }
         """
-        driver = """package dev.idroid.panel;
+        driver = """package dev.folddroid.panel;
 import android.content.Context;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
@@ -755,4 +755,4 @@ public class BindShutdownReplay {
                        ("CarPlay", "CarPlayRoute", "BluetoothHandoff", "LocalSocketInput")]
             subprocess.run(["javac", "--release", "8", "-Xlint:-options", "-d", tmp,
                             *folder.glob("*.java"), *sources], check=True)
-            subprocess.run(["java", "-cp", tmp, "dev.idroid.panel.BindShutdownReplay"], check=True, timeout=15)
+            subprocess.run(["java", "-cp", tmp, "dev.folddroid.panel.BindShutdownReplay"], check=True, timeout=15)

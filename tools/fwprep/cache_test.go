@@ -649,6 +649,32 @@ func TestPhonePatchesAreTheIPhonesAlone(t *testing.T) {
 			t.Errorf("%s: patches %v, want %d", c.name, activePatches, c.want)
 		}
 	}
+	// iPhone Duo (iPhone19,4) uses dyld_shared_cache_arm64e_x1 with nil patches.
+	duoDir := t.TempDir()
+	duoMain := header("fc6d6d5139133c879f9daff2afe3e936")
+	if err := os.WriteFile(filepath.Join(duoDir, "dyld_shared_cache_arm64e_x1"), duoMain, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := cacheMainName(duoDir); got != "dyld_shared_cache_arm64e_x1" {
+		t.Errorf("cacheMainName(duo) = %q, want dyld_shared_cache_arm64e_x1", got)
+	}
+	if !hasCacheMain(duoDir) {
+		t.Errorf("hasCacheMain(duo) = false, want true")
+	}
+	for _, name := range []string{
+		"dyld_shared_cache_arm64e_x1",
+		"dyld_shared_cache_arm64e_x1.01",
+		"dyld_shared_cache_arm64e_x1.77.dylddata",
+		"dyld_shared_cache_arm64e_x1.79.dyldlinkedit",
+	} {
+		if !cacheFileName.MatchString(name) {
+			t.Errorf("cacheFileName should match %q", name)
+		}
+	}
+	selectCodePatches(duoDir)
+	if activePatches != nil {
+		t.Errorf("duo: activePatches = %v, want nil", activePatches)
+	}
 }
 
 func macIconRetryFixture(t *testing.T) (string, string, string) {

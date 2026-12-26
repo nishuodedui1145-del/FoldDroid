@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-package dev.idroid.panel;
+package dev.folddroid.panel;
 
 import java.util.HashMap;
 import java.util.Map;

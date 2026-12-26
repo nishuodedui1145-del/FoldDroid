@@ -148,11 +148,34 @@ bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, 
 
 bool configure_display(const char* spec) {
   if (!phone()) return false;
+  unsigned w, h, scale;
+  if (sscanf(spec, "%4ux%4u@%1u", &w, &h, &scale) != 3) return false;
+  if (duo()) {
+    // iPhone Duo (iPhone19,4) native inner/outer displays and Galaxy Z Fold 8 native panels.
+    struct Mode { unsigned w, h, scale, ppi; };
+    static const Mode kDuoModes[] = {
+        {1878u, 2670u, 3u, 430u},  // iPhone Duo inner (626x890 pt @3x)
+        {1398u, 2034u, 3u, 460u},  // iPhone Duo outer (466x678 pt @3x)
+        {1848u, 2448u, 3u, 404u},  // Z Fold 8 inner portrait
+        {2448u, 1848u, 3u, 404u},  // Z Fold 8 inner landscape
+        {1248u, 1972u, 3u, 428u},  // Z Fold 8 outer cover
+    };
+    for (const Mode& m : kDuoModes) {
+      if (w == m.w && h == m.h && scale == m.scale) {
+        char mode[32];
+        snprintf(mode, sizeof mode, "%ux%u@%u", w, h, scale);
+        if (strcmp(spec, mode)) continue;
+        g_id.panel_width = w;
+        g_id.panel_height = h;
+        g_id.panel_ppi = m.ppi;
+        g_scale = scale;
+        return true;
+      }
+    }
+  }
   // PhoneDisplay rounds to even points from the stock aspect through 21:9, or 22.5:9
   // when the app's Immersive setting is on. Its WIDTHS are these
   // (PhoneDisplayTest and tests/host/identitytest.cpp check both sides).
-  unsigned w, h, scale;
-  if (sscanf(spec, "%4ux%4u@%1u", &w, &h, &scale) != 3) return false;
   for (unsigned points : {320u, 346u, 360u, 390u, 406u, 460u, 520u}) {
     if ((scale == 2 || scale == 3) && w == points * scale && h % (2 * scale) == 0 &&
         h >= 2 * ((points * 422 + 195) / 390) * scale && h <= 2 * ((points * 5 + 2) / 4) * scale) {
@@ -170,6 +193,7 @@ bool configure_display(const char* spec) {
 }
 
 bool phone() { get(); return strncmp(g_root_machine, "iPhone", 6) == 0; }
+bool duo() { get(); return strcmp(g_root_machine, "iPhone19,4") == 0; }
 bool homeview() { get(); return strcmp(g_root_machine, "HomeAccessory17,1") == 0; }
 bool tv() {
   get();

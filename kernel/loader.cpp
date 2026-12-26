@@ -82,10 +82,12 @@ vm::Range g_corecrypto;  // code that checks its own bytes: never rewritten
 uint64_t g_pacga_sites;
 std::atomic_flag g_pacga_lock = ATOMIC_FLAG_INIT;
 
+static char g_cache_main[40] = "dyld_shared_cache_arm64e";
+
 // The cache's main file as the guest names it: in g_cache_dir, wherever that is.
 const char* cache_guest_path() {
-  static char p[320];
-  snprintf(p, sizeof p, "%s/dyld_shared_cache_arm64e", g_cache_dir);
+  static char p[360];
+  snprintf(p, sizeof p, "%s/%s", g_cache_dir, g_cache_main);
   return p;
 }
 char g_wr_files[kMaxWrFiles][path::kMax];
@@ -110,7 +112,7 @@ bool needs_metal() {
 // window server uses Metal. Its private app patches must not cross exec.
 bool g_cache_cpu_apps = false;
 bool needs_cpu_apps() {
-  return identity::phone() && (!gpu::present() || gpu::kept_from_here());
+  return identity::phone() && !identity::duo() && (!gpu::present() || gpu::kept_from_here());
 }
 bool g_cache_overflow = false;
 
@@ -1019,11 +1021,20 @@ const char* shared_cache_dir() {
   };
   static const char* found = nullptr;
   if (found) return found;
+  static const char* const kMains[] = {
+      "dyld_shared_cache_arm64e_x1",
+      "dyld_shared_cache_arm64e",
+  };
   for (const char* d : kDirs) {
-    char guest[path::kMax], host[path::kMax];
-    int glen = snprintf(guest, sizeof guest, "%s/dyld_shared_cache_arm64e", d);
-    if (glen < 0 || static_cast<size_t>(glen) >= sizeof guest) continue;
-    if (path::resolve(guest, true, host) == 0 && access(host, R_OK) == 0) return found = d;
+    for (const char* m : kMains) {
+      char guest[path::kMax], host[path::kMax];
+      int glen = snprintf(guest, sizeof guest, "%s/%s", d, m);
+      if (glen < 0 || static_cast<size_t>(glen) >= sizeof guest) continue;
+      if (path::resolve(guest, true, host) == 0 && access(host, R_OK) == 0) {
+        snprintf(g_cache_main, sizeof g_cache_main, "%s", m);
+        return found = d;
+      }
+    }
   }
   return found = kDirs[0];
 }
@@ -1043,12 +1054,18 @@ void map_shared_cache(const char* guest_dir) {
   DIR* d = opendir(host);
   if (!d) fatal("cache dir %s: %s", host, strerror(errno));
   char main_path[path::kMax];
-  int mlen = snprintf(main_path, sizeof main_path, "%s/dyld_shared_cache_arm64e", host);
-  if (mlen < 0 || static_cast<size_t>(mlen) >= sizeof main_path) fatal("cache dir %s too long", host);
+  int mlen = snprintf(main_path, sizeof main_path, "%s/dyld_shared_cache_arm64e_x1", host);
+  if (mlen >= 0 && static_cast<size_t>(mlen) < sizeof main_path && access(main_path, R_OK) == 0) {
+    snprintf(g_cache_main, sizeof g_cache_main, "%s", "dyld_shared_cache_arm64e_x1");
+  } else {
+    snprintf(g_cache_main, sizeof g_cache_main, "%s", "dyld_shared_cache_arm64e");
+    mlen = snprintf(main_path, sizeof main_path, "%s/%s", host, g_cache_main);
+    if (mlen < 0 || static_cast<size_t>(mlen) >= sizeof main_path) fatal("cache dir %s too long", host);
+  }
   map_cache_file(main_path, true);
   if (!g_cache.base) fatal("no shared cache at %s", main_path);
   while (dirent* e = readdir(d)) {
-    if (!is_cache_file(e->d_name) || strcmp(e->d_name, "dyld_shared_cache_arm64e") == 0) continue;
+    if (!is_cache_file(e->d_name) || strcmp(e->d_name, g_cache_main) == 0) continue;
     char p[path::kMax];
     int plen = snprintf(p, sizeof p, "%s/%s", host, e->d_name);
     if (plen < 0 || static_cast<size_t>(plen) >= sizeof p) fatal("cache path %s/%s too long", host, e->d_name);
@@ -1058,18 +1075,18 @@ void map_shared_cache(const char* guest_dir) {
   if (g_cache_metal) {
     // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor
     // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
-    if (identity::ios()) restore_metal_compositor();
-    else if (!identity::mac())
+    if (identity::ios() && !identity::duo()) restore_metal_compositor();
+    else if (!identity::mac() && !identity::duo())
       apply_cache_words(host, gpu::kept_from("backboardd") ? "idroid-restore-apps" : "idroid-restore");
   }
   // Even GPU-backed extensions send their snapshots to the CPU window server.
-  if (identity::ios() && (!gpu::present() || gpu::kept_from("backboardd"))) {
+  if (identity::ios() && !identity::duo() && (!gpu::present() || gpu::kept_from("backboardd"))) {
     apply_cache_words(host, "idroid-cpu");
   }
-  if (identity::ios()) apply_cache_words(host, "idroid-always");
+  if (identity::ios() && !identity::duo()) apply_cache_words(host, "idroid-always");
   g_cache_cpu_apps = needs_cpu_apps();
   if (g_cache_cpu_apps) apply_cache_words(host, "idroid-cpu-apps");
-  if (identity::phone()) set_counter_rate();
+  if (identity::phone() && !identity::duo()) set_counter_rate();
   std::vector<vm::Range> tsd_text;
   std::vector<TSDSites> cpu_reads;
   patch_shared_cache_fast_svc(tsd_text, cpu_reads);

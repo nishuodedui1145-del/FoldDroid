@@ -942,11 +942,27 @@ var macCodePatches = []codePatch{
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
-	// Apple TV and HomeView use the GPU. Only generic cache preparation applies.
+	// Apple TV, HomeView and iPhone Duo use the GPU. Only generic cache preparation applies.
 	"547d8c2fd4093c43925b559e06c4c148": nil, // HomeAccessory17,1 24V669
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
+	"fc6d6d5139133c879f9daff2afe3e936": nil, // iPhone19,4 (iPhone Duo) 24B91034
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
+}
+
+func cacheMainName(dir string) string {
+	if _, err := os.Stat(filepath.Join(dir, "dyld_shared_cache_arm64e_x1")); err == nil {
+		return "dyld_shared_cache_arm64e_x1"
+	}
+	return "dyld_shared_cache_arm64e"
+}
+
+func hasCacheMain(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, "dyld_shared_cache_arm64e_x1")); err == nil {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(dir, "dyld_shared_cache_arm64e"))
+	return err == nil
 }
 
 // Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is
@@ -966,7 +982,7 @@ func selectCodePatches(dir string) {
 	replaced.Lock()
 	replaced.uuid, replaced.words = "", map[uint64]uint32{}
 	replaced.Unlock()
-	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
+	f, err := os.Open(filepath.Join(dir, cacheMainName(dir)))
 	if err != nil {
 		return
 	}
@@ -1125,7 +1141,7 @@ const alwaysFile = "idroid-always"
 // Also runs on an existing install from fwprep job. Only read the
 // subcaches the overlay uses, and never rebase or modify them.
 func saveCPUOverlay(dir string) error {
-	main := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	main := filepath.Join(dir, cacheMainName(dir))
 	f, err := os.Open(main)
 	if os.IsNotExist(err) {
 		return nil
@@ -1534,7 +1550,7 @@ func refreshCachePatches(root string) error {
 	for _, rel := range []string{"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
 		"System/Library/Caches/com.apple.dyld"} {
 		d := filepath.Join(root, rel)
-		if _, err := os.Stat(filepath.Join(d, "dyld_shared_cache_arm64e")); err == nil {
+		if hasCacheMain(d) {
 			dir = d
 			break
 		}
@@ -1588,7 +1604,7 @@ func refreshSoftPacga(root string, cores func() []coreCode) error {
 		"System/Library/Caches/com.apple.dyld",
 	} {
 		d := filepath.Join(root, rel)
-		if _, err := os.Stat(filepath.Join(d, "dyld_shared_cache_arm64e")); err == nil {
+		if hasCacheMain(d) {
 			dir = d
 			break
 		}
@@ -1606,7 +1622,7 @@ func refreshSoftPacga(root string, cores func() []coreCode) error {
 	}
 	fmt.Printf("this processor's cores do not agree on PACGA (%s): ikernel computes it for the shared cache\n",
 		describeCores(codes))
-	at, err := imageAddresses(filepath.Join(dir, "dyld_shared_cache_arm64e"), pacgaImages)
+	at, err := imageAddresses(filepath.Join(dir, cacheMainName(dir)), pacgaImages)
 	if err != nil {
 		return err
 	}
@@ -1849,7 +1865,7 @@ func refreshMacCachePatches(root string) error {
 		"System/Library/dyld",
 	} {
 		cand := filepath.Join(root, rel)
-		if _, err := os.Stat(filepath.Join(cand, "dyld_shared_cache_arm64e")); err == nil {
+		if hasCacheMain(cand) {
 			dir = cand
 			break
 		}
@@ -1905,7 +1921,7 @@ func refreshMacCachePatches(root string) error {
 // system has them (APFS: only the blocks the preparation changes take space), for
 // prepareCache to prepare: the main file and its subcaches, not the symbols, the atlas or
 // what other tools leave beside them (ipsw's .a2s).
-var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(\.[0-9]+(\.dyld[a-z]+)?)?$`)
+var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(_x1)?(\.[0-9]+(\.dyld[a-z]+)?)?$`)
 
 func cloneCache(src, dir string) error {
 	if dir == "" {

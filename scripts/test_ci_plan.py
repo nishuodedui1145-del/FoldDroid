@@ -47,12 +47,12 @@ class TestPlan(unittest.TestCase):
     def test_changed_sources_select_host_python_alongside_other_checks(self):
         for path, expected in (
             ('app/jni/display.c', ('android',)),
-            ('app/src/dev/idroid/panel/BluetoothHandoff.java', ('android',)),
-            ('app/src/dev/idroid/panel/BootWait.java', ('android',)),
-            ('app/src/dev/idroid/panel/Gpu.java', ('android',)),
-            ('app/src/dev/idroid/panel/LocalSocketInput.java', ('android',)),
-            ('app/src/dev/idroid/panel/NetworkLink.java', ('android',)),
-            ('app/src/dev/idroid/panel/PanelView.java', ('android',)),
+            ('app/src/dev/folddroid/panel/BluetoothHandoff.java', ('android',)),
+            ('app/src/dev/folddroid/panel/BootWait.java', ('android',)),
+            ('app/src/dev/folddroid/panel/Gpu.java', ('android',)),
+            ('app/src/dev/folddroid/panel/LocalSocketInput.java', ('android',)),
+            ('app/src/dev/folddroid/panel/NetworkLink.java', ('android',)),
+            ('app/src/dev/folddroid/panel/PanelView.java', ('android',)),
             ('fw/isa_census.py', ()),
             ('guest/dns/idroid-dns.c', ()),
             ('gpu/host/gpu-host.cpp', ('host',)),
