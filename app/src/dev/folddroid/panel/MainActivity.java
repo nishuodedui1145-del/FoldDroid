@@ -1582,6 +1582,7 @@ public class MainActivity extends Activity {
         syncDisplayRefreshRate();
         followDuoFold();
         syncDuoFixedLandscape();
+        if (duo && panel != null) panel.setDuoFillScreen(DuoDisplay.fillScreen(this));
         if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());
         if (mic != null) mic.focus(hasWindowFocus() && !isInPictureInPictureMode());
         if (mac && panel != null) panel.reloadMacPrefs();

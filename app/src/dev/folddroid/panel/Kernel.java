@@ -291,19 +291,6 @@ final class Kernel {
             cmd.add("--touch-rotate");
             cmd.add("0");
         }
-        if (device == Device.DUO) {
-            // The Duo's panels take the Z Fold 8's aspect at the Duo's own 460 ppi: 466x736 pt
-            // outer and 669x886 pt inner (DuoDisplay). SpringBoard lays out its Duo Home Screen
-            // by these point sizes; --panel/--panel2 in ikernel.args still wins when given.
-            if (!extra.contains("--panel")) {
-                cmd.add("--panel");
-                cmd.add(DuoDisplay.OUTER[0] + "x" + DuoDisplay.OUTER[1] + "@460");
-            }
-            if (!extra.contains("--panel2")) {
-                cmd.add("--panel2");
-                cmd.add(DuoDisplay.INNER[0] + "x" + DuoDisplay.INNER[1]);
-            }
-        }
         boolean cpuDisplay = gpu.isEmpty() || gpu.contains("--gpu-only");
         if (cpuDisplay && !safe && program.isEmpty() && !Gpu.cpuAllowed(c, home)
                 && !BootStats.requestsGpu(withProgram(extra))) {

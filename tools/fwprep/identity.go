@@ -28,17 +28,14 @@ var panels = map[string][3]int{
 	"MacBookAir10,1": {2560, 1600, 227}, // MacBook Air 13" M1
 	// iPad mini (6th generation)
 	"iPad14,1": {1488, 2266, 326}, "iPad14,2": {1488, 2266, 326},
-	// iPhone Duo on Z Fold 8: the outer panel, the one the device tree's display0
-	// (surface-type 1) and MobileGestalt's main screen describe. The panel keeps the Duo's
-	// 466 pt width and takes the Z Fold 8's 736 pt height (1398x2208 @3x, ratio 0.63315
-	// against the screen's 0.63286). The inner one is panels2's.
-	"iPhone19,4": {1398, 2208, 460},
+	// iPhone Duo: the outer panel, the one the device tree's display0 (surface-type 1) and
+	// MobileGestalt's main screen describe. The inner one is panels2's.
+	"iPhone19,4": {1398, 2034, 460},
 }
 
 // The second built-in panel of a device that has one, at the first one's density: an iPhone
-// Duo's inner panel (display1, surface-type 2), the framebuffer on the device tree's dispsec:
-// 669 pt wide and 886 pt tall on the Z Fold 8 (2007x2658 @3x, ratio 1.32437 against 1.32468).
-var panels2 = map[string][2]int{"iPhone19,4": {2007, 2658}}
+// Duo's inner panel (display1, surface-type 2), the framebuffer on the device tree's dispsec.
+var panels2 = map[string][2]int{"iPhone19,4": {2007, 2853}}
 
 // What the kernel is booted with (kern.bootargs) where the system needs some: an iPhone Duo's
 // SpringBoard moves to the inner panel as the phone opens only with display-support=3

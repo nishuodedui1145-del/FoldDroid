@@ -28,4 +28,6 @@
     <string name="settings_lock_screen_detail">Locks iOS when you leave iDroid or Android\'s screen turns off, and wakes it to its own Lock Screen when you return. Swipe up to unlock. There is no guest passcode, so this is not protection; Android\'s lock is. Restart iOS after turning this on or off.</string>
     <string name="settings_duo_lock_landscape">Lock host window to landscape</string>
     <string name="settings_duo_lock_landscape_detail">Keep the unfolded inner window in landscape on iPhone Duo and let iOS rotate via gravity alone; the folded outer screen stays upright.</string>
+    <string name="settings_duo_fill_screen">Fill full screen</string>
+    <string name="settings_duo_fill_screen_detail" formatted="false">Stretch the iPhone Duo display slightly (~7–8%) to remove top and bottom black bars while keeping touch aligned.</string>
 </resources>
