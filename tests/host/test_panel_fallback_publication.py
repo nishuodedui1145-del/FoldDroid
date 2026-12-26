@@ -21,8 +21,18 @@ public class PanelFrames {
  final CountDownLatch observed=new CountDownLatch(1);
  volatile boolean gpu, painting;
  final AtomicInteger copies=new AtomicInteger();
+ static final int FRAME_RING=4;
+ final Bitmap[] frameRing=new Bitmap[FRAME_RING];
+ int frameRingNext;
  Bitmap frame=new Bitmap(); long linkFrames; int externalWidth,externalHeight;
+ { frameRing[0]=frame; }
  Object externalHolder;
+ void clearFramesLocked(){
+  frame=null;
+  java.util.Arrays.fill(frameRing,null);
+  frameRingNext=0;
+ }
+ boolean keptAside(int width,int height,ByteBuffer pixels){return false;}
  static class Bitmap {
   static PanelFrames owner;
   static Bitmap createBitmap(int w,int h,Config c){throw new AssertionError("unexpected allocation");}
