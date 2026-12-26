@@ -4169,7 +4169,7 @@ class Host {
       }
     }
     if (actual_ns && period_ns && g_frame_hint)
-      frame_hint_.report(actual_ns, static_cast<int64_t>(period_ns), drawn, placement_fd_ >= 0);
+      frame_hint_.post_report(actual_ns, static_cast<int64_t>(period_ns), drawn, placement_fd_ >= 0);
     return kIOReturnSuccess;
   }
 

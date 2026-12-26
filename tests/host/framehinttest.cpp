@@ -2524,6 +2524,21 @@ void test_active_gpu_client_outranks_sleeping_queues() {
         "active gpu-client-4 displaces sleeping rvg-queue without displacing core kFrame threads");
 }
 
+void test_async_post_report() {
+  reset();
+  g_threads = {10, 20};
+  g_self = 20;
+  g_now = 1000000000;
+  CHECK(FrameHint::kind_of("adpf-hint") == FrameHint::ThreadKind::kLibrary);
+  FrameHint hint(say, make_seams(), &g_manager);
+  hint.post_report(5000000, 8333333, true, false);
+  hint.flush_async();
+  CHECK(g_reported.size() == 1);
+  CHECK(g_reported[0] == 5000000);
+  CHECK(!g_created_tids.empty());
+  CHECK(g_created_tids[0] == 20);
+}
+
 int main() {
   test_frame_policy();
   test_timeout_samples();
@@ -2572,6 +2587,7 @@ int main() {
   test_guest_cold_launch_boost();
   test_pre_frame_notify_resume();
   test_active_gpu_client_outranks_sleeping_queues();
+  test_async_post_report();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

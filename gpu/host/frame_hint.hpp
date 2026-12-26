@@ -105,8 +105,14 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
 #include <algorithm>
+#include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -172,7 +178,8 @@ class FrameHint {
         strncmp(comm, "reims-vgpu.page", 15) == 0 || strncmp(comm, "ImageReader-", 12) == 0 ||
         strncmp(comm, "mali-event-hand", 15) == 0 || matches_indexed(comm, "gpu-client-", 11))
       return ThreadKind::kVgpu;
-    if (strncmp(comm, "reims-vgpu", 10) == 0 || strncmp(comm, "rvg-", 4) == 0)
+    if (strncmp(comm, "reims-vgpu", 10) == 0 || strncmp(comm, "rvg-", 4) == 0 ||
+        strncmp(comm, "adpf-hint", 9) == 0)
       return ThreadKind::kLibrary;
     return ThreadKind::kHost;
   }
@@ -278,6 +285,15 @@ class FrameHint {
     loaded_ = true;
   }
 
+  ~FrameHint() {
+    {
+      std::lock_guard<std::mutex> hold(async_lock_);
+      async_stop_ = true;
+    }
+    async_cv_.notify_one();
+    if (async_thread_.joinable()) async_thread_.join();
+  }
+
   // The placement scan has already read every comm. Pass its result to the
   // reporting thread, which owns the session and knows its own priority in it.
   // Queue creation must not wait for an Android hint call.
@@ -308,9 +324,42 @@ class FrameHint {
   // frame the window drew (`drawn`), or the elapsed time until the present wait timed out. Both
   // durations reach the hint service; only confirmed draws are logged as swap-to-picture times.
   // Nothing for a time of none, or one a second or more (a guest that stood still, not a frame).
+  // Offloads ADPF reporting off the synchronous present() reply path onto a dedicated worker
+  // thread, coalescing to the latest pending frame if a previous Binder call is still in flight.
+  void post_report(int64_t actual_ns, int64_t period_ns, bool drawn = true,
+                   bool placement_scans = false) {
+    if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
+    const int32_t reporter_tid = seams_.self();
+    std::lock_guard<std::mutex> hold(async_lock_);
+    if (async_stop_) return;
+    if (!async_thread_.joinable()) {
+      async_thread_ = std::thread([this] { async_loop(); });
+    }
+    async_pending_ = {actual_ns, period_ns, drawn, placement_scans, reporter_tid};
+    async_has_pending_ = true;
+    async_cv_.notify_one();
+  }
+
+  // Waits until any pending or in-flight async report finishes (for tests / shutdown).
+  void flush_async() {
+    std::unique_lock<std::mutex> hold(async_lock_);
+    async_done_cv_.wait(hold, [&] { return !async_has_pending_ && !async_busy_; });
+  }
+
   void report(int64_t actual_ns, int64_t period_ns, bool drawn = true, bool placement_scans = false) {
+    report_with_reporter(actual_ns, period_ns, drawn, placement_scans, 0);
+  }
+
+ private:
+  void report_with_reporter(int64_t actual_ns, int64_t period_ns, bool drawn,
+                            bool placement_scans, int32_t reporter_tid) {
     if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
     std::lock_guard<std::mutex> hold(lock_);
+    struct ReporterGuard {
+      int32_t& slot;
+      explicit ReporterGuard(int32_t& s, int32_t tid) : slot(s) { slot = tid; }
+      ~ReporterGuard() { slot = 0; }
+    } reporter_guard(reporter_override_, reporter_tid);
     if (unsupported_ || !load()) return;
     const int64_t now = seams_.now();
     const int64_t effective_target = (period_ns * 3) / 4;
@@ -326,7 +375,7 @@ class FrameHint {
       else if (pending_at_ > threads_at_ && now - pending_at_ <= 500000000) {
         // Drop threads that exited after the placement scan before handing the snapshot to ADPF.
         if (seams_.thread_alive) {
-          const int32_t self = seams_.self();
+          const int32_t self = current_reporter();
           pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
                                         [&](const Thread& t) {
                                           return t.tid != self && !seams_.thread_alive(t.tid);
@@ -403,6 +452,7 @@ class FrameHint {
     note(now, actual_ns, drawn);
   }
 
+ public:
   // A thread of iOS's that carries the frame (kFrameThread), `compositor` where it is the one
   // that gives the compositor's swaps: it joins the guest's session at the next frame reported,
   // or immediately when `launch` marks a foreground app starting cold (so ADPF boosts clocks
@@ -650,7 +700,7 @@ class FrameHint {
     if (tick_source) *tick_source = direct_proc_stat || (!snapshot && seams_.thread_ticks != nullptr);
     std::vector<ClassifiedThread> eligible;
     eligible.reserve(source.size());
-    const int32_t self = seams_.self();
+    const int32_t self = current_reporter();
     for (size_t i = 0; i < source.size(); ++i) {
       if (snapshot && snapshot[i].has_ticks && tick_source) *tick_source = true;
       const int32_t tid = source[i];
@@ -826,7 +876,7 @@ class FrameHint {
   void update_threads(int64_t now, std::vector<int32_t> all, const Thread* snapshot) {
     threads_at_ = now;
     if (all.empty()) return;
-    const int32_t self = seams_.self();
+    const int32_t self = current_reporter();
     const bool new_reporter = self != reporter_;
     reporter_ = self;
     const bool same_tids = (all == all_);
@@ -1180,6 +1230,53 @@ class FrameHint {
   int64_t since_ = 0;
   std::vector<int64_t> times_;
   size_t timed_out_ = 0;
+  int32_t current_reporter() const {
+    return reporter_override_ ? reporter_override_ : seams_.self();
+  }
+
+  struct AsyncReport {
+    int64_t actual_ns = 0;
+    int64_t period_ns = 0;
+    bool drawn = true;
+    bool placement_scans = false;
+    int32_t reporter_tid = 0;
+  };
+
+  void async_loop() {
+#ifdef __linux__
+    prctl(PR_SET_NAME, "adpf-hint", 0, 0, 0);
+#endif
+    for (;;) {
+      AsyncReport req;
+      {
+        std::unique_lock<std::mutex> hold(async_lock_);
+        async_cv_.wait(hold, [&] { return async_stop_ || async_has_pending_; });
+        if (async_stop_ && !async_has_pending_) return;
+        req = async_pending_;
+        async_has_pending_ = false;
+        async_busy_ = true;
+      }
+      report_with_reporter(req.actual_ns, req.period_ns, req.drawn, req.placement_scans,
+                           req.reporter_tid);
+      {
+        std::lock_guard<std::mutex> hold(async_lock_);
+        async_busy_ = false;
+        if (!async_has_pending_) async_done_cv_.notify_all();
+        if (async_stop_ && !async_has_pending_) return;
+      }
+    }
+  }
+
   std::unordered_map<int32_t, uint64_t> vgpu_ticks_;  // live kVgpu TIDs' last cumulative stat ticks
   bool has_tick_baseline_ = false;
+  int32_t reporter_override_ = 0;
+
+  std::mutex async_lock_;
+  std::condition_variable async_cv_;
+  std::condition_variable async_done_cv_;
+  std::thread async_thread_;
+  AsyncReport async_pending_;
+  bool async_has_pending_ = false;
+  bool async_busy_ = false;
+  bool async_stop_ = false;
 };
