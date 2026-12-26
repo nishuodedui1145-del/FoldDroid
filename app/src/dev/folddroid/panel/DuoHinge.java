@@ -25,14 +25,12 @@ import android.view.Choreographer;
  * Android left it last. Each transition then plays on the screen that shows it, and iOS ends
  * it on the panel of the screen in use (PanelLink.hinge).
  *
- * On foldables whose unprivileged TYPE_HINGE_ANGLE only emits quantized steps (0/90/180, e.g.
- * Samsung Galaxy Z Fold 8), the angle is played in phases instead of being taken literally:
- * a closing from flat starts on the inner screen (180 -> 124 over 200 ms), a half-open pause
- * rebounds to flat after 550 ms so Flex Mode never stays dimmed, and the screen switch holds
- * the swap angle (84 / 86) until the new screen's first surface frame; only then does the
- * settle animation play (84 -> 0 closing over 300 ms, 86 -> 180 opening over 340 ms). The
- * kernel's device state stays partly open (2) at mid-transition angles, so SpringBoard plays
- * the angle-driven fold animation instead of snapping shut.
+ * On Samsung Galaxy Z Fold devices whose unprivileged TYPE_HINGE_ANGLE only emits quantized
+ * steps (0/90/180), {@link SamsungHingeLog} streams real continuous angles (~5-10 deg / 40 ms)
+ * and Hall-effect {@code device_mode(0 -> 1)} shut events from {@code sensors-hal:I} whenever
+ * Shizuku, root, or {@code READ_LOGS} is available, smoothed at 120 Hz via velocity-extrapolated
+ * exponential low-pass filtering on {@link Choreographer}. When no privileged log stream is
+ * active, the quantized 120 Hz phased state machine runs seamlessly as fallback.
  */
 final class DuoHinge implements SensorEventListener {
     /** SpringBoard's swap (swapDegreesForContinuousLiveStyle), and the angles told either side of it. */
@@ -42,16 +40,25 @@ final class DuoHinge implements SensorEventListener {
     private static final long SETTLE_CLOSE_MS = 300L, SETTLE_OPEN_MS = 340L;
     private static final long FLEX_RECOVER_MS = 1800L, SETTLE_FALLBACK_MS = 260L;
     private static final float CLOSE_START_TO = 124f;
+    /** Continuous logcat smoother: 120 Hz velocity-extrapolated low-pass filter constants. */
+    private static final float SMOOTH_TAU_SEC = 0.022f;
+    private static final float SMOOTH_MAX_LEAD_SEC = 0.045f;
+    private static final float SMOOTH_MAX_VEL_DPS = 360f;
+    private static final float SMOOTH_EPS_DEG = 0.25f;
+    private static final long SMOOTH_IDLE_SETTLE_MS = 80L;
 
     private final Context context;
     private final SensorManager manager;
     private final Sensor sensor;
     private final Runnable changed;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final SamsungHingeLog samsungLog;
     // On the main thread (the listener's and the activity's).
-    private float degrees = -1;  // the sensor's latest since start, whole degrees; -1: none yet
+    private float degrees = -1;  // the sensor's latest since start, degrees; -1: none yet
     private boolean listening;
-    private boolean continuous;  // true after 3 consecutive non-quantized angles (outside {0, 90, 180})
+    private boolean continuous;     // true for continuous hardware sensor or active SamsungHingeLog
+    private boolean hwContinuous;   // true after 3 consecutive non-quantized hardware TYPE_HINGE_ANGLE samples
+    private boolean logContinuous;  // true while SamsungHingeLog is feeding continuous samples
     private int continuousCount;
     // Where Android last moved to the unfolded screen opening, and to the folded one closing.
     private float opensAt = 85f, closesAt = 20f;
@@ -64,6 +71,15 @@ final class DuoHinge implements SensorEventListener {
     private boolean pendingSettle;  // the host moved screens: hold the swap angle for its first frame
     private boolean halfOpen;       // closing began on the inner screen and it is still there
     private boolean flexPending;    // flexRecover is waiting for the half-open pause
+    // 120 Hz velocity-extrapolated low-pass smoother for Samsung sensors-hal:I continuous samples.
+    private boolean smoothing;
+    private float smoothAngle = -1f;
+    private float targetAngle = -1f;
+    private float velDegPerSec = 0f;
+    private long lastSampleTsNs = -1L;
+    private long lastSampleUptimeMs = 0L;
+    private long lastSmoothFrameNs = 0L;
+    private int lastEmittedDeg = -1;
 
     private final Choreographer.FrameCallback animStep = new Choreographer.FrameCallback() {
         @Override
@@ -79,6 +95,45 @@ final class DuoHinge implements SensorEventListener {
             animAngle = DuoTurns.easeOutAngle(animFrom, animTo, t);
             changed.run();
             Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
+
+    private final Choreographer.FrameCallback smoothStep = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!smoothing || !logContinuous) return;
+            float dtSec = lastSmoothFrameNs > 0L
+                    ? (frameTimeNanos - lastSmoothFrameNs) * 1e-9f
+                    : (1f / 120f);
+            dtSec = Math.max(0.002f, Math.min(0.050f, dtSec));
+            lastSmoothFrameNs = frameTimeNanos;
+
+            long nowMs = SystemClock.uptimeMillis();
+            long elapsedMs = Math.max(0L, nowMs - lastSampleUptimeMs);
+            float leadSec = Math.min(elapsedMs * 0.001f, SMOOTH_MAX_LEAD_SEC);
+            float predicted = clampAngle(targetAngle + velDegPerSec * leadSec);
+
+            float alpha = 1f - (float) Math.exp(-dtSec / SMOOTH_TAU_SEC);
+            smoothAngle = clampAngle(smoothAngle + (predicted - smoothAngle) * alpha);
+
+            boolean settled = Math.abs(smoothAngle - targetAngle) < SMOOTH_EPS_DEG
+                    && elapsedMs >= SMOOTH_IDLE_SETTLE_MS;
+            if (settled) {
+                smoothAngle = targetAngle;
+                velDegPerSec = 0f;
+                smoothing = false;
+                lastSmoothFrameNs = 0L;
+            }
+
+            degrees = smoothAngle;
+            int rounded = Math.round(smoothAngle);
+            if (rounded != lastEmittedDeg || settled) {
+                lastEmittedDeg = rounded;
+                changed.run();
+            }
+            if (smoothing) {
+                Choreographer.getInstance().postFrameCallback(this);
+            }
         }
     };
 
@@ -103,29 +158,68 @@ final class DuoHinge implements SensorEventListener {
         }
     };
 
+    private final SamsungHingeLog.Callback samsungCallback = new SamsungHingeLog.Callback() {
+        @Override
+        public void onAngle(float deg, long timestampNs) {
+            onSamsungAngle(deg, timestampNs);
+        }
+
+        @Override
+        public void onDeviceMode(int mode) {
+            onSamsungDeviceMode(mode);
+        }
+
+        @Override
+        public void onStreamStopped() {
+            onSamsungStreamStopped();
+        }
+    };
+
     /** Runs `changed` on the main thread as the angle moves. */
     DuoHinge(Context c, Runnable changed) {
         this.context = c;
         this.changed = changed;
         manager = c.getSystemService(SensorManager.class);
         sensor = manager != null && Build.VERSION.SDK_INT >= 30 ? manager.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE) : null;
+        samsungLog = SamsungHingeLog.isSamsungDevice() ? new SamsungHingeLog(c, samsungCallback) : null;
+    }
+
+    private static float clampAngle(float d) {
+        return Math.max(0f, Math.min(180f, d));
     }
 
     void start() {
-        if (sensor == null || listening) return;
-        listening = manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
+        if (sensor != null && !listening) {
+            listening = manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
+        }
+        if (samsungLog != null) {
+            samsungLog.start();
+        }
     }
 
     void stop() {
         cancelQuantized();
-        if (!listening) return;
-        manager.unregisterListener(this);
-        listening = false;
+        cancelSmooth();
+        if (samsungLog != null) {
+            samsungLog.stop();
+        }
+        if (listening) {
+            manager.unregisterListener(this);
+            listening = false;
+        }
         // What the hinge did meanwhile is not seen: neither its angle nor a move of the screen.
         degrees = -1;
         lastScreen = -1;
         continuous = false;
+        hwContinuous = false;
+        logContinuous = false;
         continuousCount = 0;
+        smoothAngle = -1f;
+        targetAngle = -1f;
+        velDegPerSec = 0f;
+        lastSampleTsNs = -1L;
+        lastSampleUptimeMs = 0L;
+        lastEmittedDeg = -1;
     }
 
     /** Cancels the quantized path's animations and pending timers. */
@@ -137,6 +231,19 @@ final class DuoHinge implements SensorEventListener {
         pendingSettle = false;
         halfOpen = false;
         flexPending = false;
+    }
+
+    private void cancelSmooth() {
+        Choreographer.getInstance().removeFrameCallback(smoothStep);
+        smoothing = false;
+        lastSmoothFrameNs = 0L;
+    }
+
+    private void startSmooth() {
+        if (smoothing) return;
+        smoothing = true;
+        lastSmoothFrameNs = 0L;
+        Choreographer.getInstance().postFrameCallback(smoothStep);
     }
 
     private void cancelFlex() {
@@ -154,6 +261,66 @@ final class DuoHinge implements SensorEventListener {
         animStartMs = SystemClock.uptimeMillis();
         animating = true;
         Choreographer.getInstance().postFrameCallback(animStep);
+    }
+
+    private void onSamsungAngle(float deg, long tsNs) {
+        deg = clampAngle(deg);
+        if (!logContinuous) {
+            logContinuous = true;
+            continuous = true;
+            cancelQuantized();
+        }
+        long nowMs = SystemClock.uptimeMillis();
+        if (targetAngle >= 0f && lastSampleTsNs > 0L && tsNs > lastSampleTsNs) {
+            long dtNs = tsNs - lastSampleTsNs;
+            if (dtNs >= 5_000_000L && dtNs <= 250_000_000L) {
+                float dtSec = dtNs * 1e-9f;
+                float rawVel = (deg - targetAngle) / dtSec;
+                velDegPerSec = Math.max(-SMOOTH_MAX_VEL_DPS, Math.min(SMOOTH_MAX_VEL_DPS, rawVel));
+            } else if (dtNs > 250_000_000L) {
+                velDegPerSec = 0f;
+            }
+        }
+        targetAngle = deg;
+        lastSampleTsNs = tsNs;
+        lastSampleUptimeMs = nowMs;
+
+        if (smoothAngle < 0f) {
+            smoothAngle = deg;
+            degrees = deg;
+            lastEmittedDeg = Math.round(deg);
+            changed.run();
+            return;
+        }
+        startSmooth();
+    }
+
+    private void onSamsungDeviceMode(int mode) {
+        if (mode == 1) {
+            // Hall-effect shut: drive a crisp fast close to 0 deg immediately.
+            if (logContinuous) {
+                targetAngle = 0f;
+                velDegPerSec = -240f;
+                lastSampleUptimeMs = SystemClock.uptimeMillis();
+                if (smoothAngle < 0f) smoothAngle = degrees >= 0f ? degrees : 0f;
+                startSmooth();
+            } else if (!continuous) {
+                int screen = DuoDisplay.onUnfoldedScreen(context) ? 1 : 0;
+                if (screen == 1 && !pendingSettle && !animating) {
+                    halfOpen = true;
+                    startAnim(1, 180f, CLOSE_START_TO, CLOSE_START_MS);
+                    changed.run();
+                }
+            }
+        }
+    }
+
+    private void onSamsungStreamStopped() {
+        cancelSmooth();
+        logContinuous = false;
+        continuous = hwContinuous;
+        velDegPerSec = 0f;
+        lastSampleTsNs = -1L;
     }
 
     /**
@@ -251,12 +418,14 @@ final class DuoHinge implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent e) {
+        if (logContinuous) return;
         float d = Math.max(0f, Math.min(180f, Math.round(e.values[0])));
         if (d == degrees) return;
         degrees = d;
-        if (!continuous) {
+        if (!hwContinuous) {
             if (DuoTurns.isContinuousHingeSample(d)) {
                 if (++continuousCount >= 3) {
+                    hwContinuous = true;
                     continuous = true;
                     cancelQuantized();
                 }
