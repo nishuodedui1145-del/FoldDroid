@@ -964,8 +964,6 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     if (!dv.set) return Sys::fail(d::ENOENT_);
     return dyn_read(dv, a[2], a[3]);
   }
-  if (grades_cputype() && a[1] == sizeof(kGradeCpuTypeName) - 1 && !memcmp(nm, kGradeCpuTypeName, a[1]))
-    return grade_cputype(a[2], a[3], a[4], a[5]);
   const Entry* e = by_oid(name, n);
   if (!e) {
     if (n == 3 && name[0] == 1 && name[1] == 49)  // KERN_PROCARGS2
@@ -1011,6 +1009,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     return location_value(a, true, c.th);
   if (a[1] == sizeof(kLocationDemandName) - 1 && !memcmp(nm, kLocationDemandName, a[1]))
     return location_demand(a);
+  if (grades_cputype() && a[1] == sizeof(kGradeCpuTypeName) - 1 && !memcmp(nm, kGradeCpuTypeName, a[1]))
+    return grade_cputype(a[2], a[3], a[4], a[5]);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
     Dyn* dv = dyn_find(nm, a[1]);
