@@ -278,6 +278,14 @@ final class WifiLink {
         }
         if (s != null) {
             try {
+                s.shutdownInput();
+            } catch (IOException ignored) {
+            }
+            try {
+                s.shutdownOutput();
+            } catch (IOException ignored) {
+            }
+            try {
                 s.close();
             } catch (IOException ignored) {
             }
@@ -930,6 +938,14 @@ final class WifiLink {
             }
         }
         if (s != null) {
+            try {
+                s.shutdownInput();
+            } catch (IOException ignored) {
+            }
+            try {
+                s.shutdownOutput();
+            } catch (IOException ignored) {
+            }
             try {
                 s.close();
             } catch (IOException ignored) {

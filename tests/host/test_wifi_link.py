@@ -161,6 +161,8 @@ STUBS.update({
         public void connect(LocalSocketAddress a) throws java.io.IOException { opened.add(this); }
         public LocalSocket getPeerCredentials() { return this; }
         public int getUid() { return 42; }
+        public void shutdownInput() throws java.io.IOException { closed.countDown(); }
+        public void shutdownOutput() throws java.io.IOException {}
         public void close() throws java.io.IOException { closed.countDown(); }
         public java.io.InputStream getInputStream() {
             return new java.io.InputStream() {
