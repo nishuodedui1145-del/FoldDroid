@@ -1854,7 +1854,6 @@ final class CameraLink implements Closeable {
         if (peer != null) disconnect(peer.socket);
         try { listener.close(); } catch (IOException ignored) {}
         try { bound.close(); } catch (IOException ignored) {}
-        path.delete();
         CameraManager manager = activity.getSystemService(CameraManager.class);
         if (manager != null) manager.unregisterAvailabilityCallback(availability);
         releaseNow();
