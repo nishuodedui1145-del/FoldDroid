@@ -336,9 +336,13 @@ final class Gpu {
         // service started), and the parameter ikernel finally got. A black
         // guest camera otherwise leaves a gated-out cameracaptured looking
         // like a guest that never connected.
-        Log.i(TAG, "camera GPU gate: enableCamera=" + enableCamera
-                + " hasCameraProvider=" + provider + " restricted=" + restricted
-                + " capture=" + capture + " option=" + cameraOption);
+        try {
+            Log.i(TAG, "camera GPU gate: enableCamera=" + enableCamera
+                    + " hasCameraProvider=" + provider + " restricted=" + restricted
+                    + " capture=" + capture + " option=" + cameraOption);
+        } catch (RuntimeException ignored) {
+            // Host JVM unit tests run against stub android.util.Log.
+        }
         return options;
     }
 
