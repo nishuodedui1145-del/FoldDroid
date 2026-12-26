@@ -96,4 +96,17 @@ final class DuoTurns {
         if (!unfoldedScreen) return physicalScreenTurns & 3;
         return (physicalScreenTurns - bookTurns) & 3;
     }
+
+    /** True if a hinge angle reading proves a continuous sensor (not quantized 0/90/180 like Samsung). */
+    static boolean isContinuousHingeSample(float degrees) {
+        return degrees > 0f && degrees < 180f && Math.abs(degrees - 90f) >= 2f;
+    }
+
+    /** Cubic ease-out interpolation between two hinge angles for t in [0, 1]. */
+    static float easeOutAngle(float from, float to, float t) {
+        float clamped = Math.max(0f, Math.min(1f, t));
+        float inv = 1f - clamped;
+        float ease = 1f - inv * inv * inv;
+        return from + (to - from) * ease;
+    }
 }

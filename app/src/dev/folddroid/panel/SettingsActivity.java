@@ -1675,10 +1675,15 @@ public final class SettingsActivity extends Activity {
                             .putBoolean(LockScreen.LOCK_PREF, checked).apply());
         }
         if (current == Device.DUO) {
-            ui.switchRow(group(null), getString(R.string.settings_duo_lock_landscape),
+            LinearLayout duoGroup = group(null);
+            ui.switchRow(duoGroup, getString(R.string.settings_duo_lock_landscape),
                     getString(R.string.settings_duo_lock_landscape_detail),
                     DuoDisplay.lockLandscape(this),
                     (button, checked) -> DuoDisplay.setLockLandscape(this, checked));
+            ui.switchRow(duoGroup, getString(R.string.settings_duo_fill_screen),
+                    getString(R.string.settings_duo_fill_screen_detail),
+                    DuoDisplay.fillScreen(this),
+                    (button, checked) -> DuoDisplay.setFillScreen(this, checked));
         }
         g = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);

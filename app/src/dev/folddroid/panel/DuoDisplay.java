@@ -19,6 +19,7 @@ import android.view.Display;
 final class DuoDisplay {
     static final int[] OUTER = {1398, 2034}, INNER = {2007, 2853};
     static final String LOCK_LANDSCAPE = "duo-lock-landscape";
+    static final String FILL_SCREEN = "duo-fill-screen";
     private DuoDisplay() {}
 
     /** Whether the Duo host Android window stays locked to landscape (default on). */
@@ -28,6 +29,20 @@ final class DuoDisplay {
 
     static void setLockLandscape(Context c, boolean enabled) {
         c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(LOCK_LANDSCAPE, enabled).apply();
+    }
+
+    /** Fixed landscape applies only on the unfolded inner screen; the folded outer screen stays upright. */
+    static boolean fixedLandscapeActive(Context c) {
+        return lockLandscape(c) && onUnfoldedScreen(c);
+    }
+
+    /** Whether the Duo display stretches slightly (~7-8%) to fill the host screen without black bars. */
+    static boolean fillScreen(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(FILL_SCREEN, false);
+    }
+
+    static void setFillScreen(Context c, boolean enabled) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(FILL_SCREEN, enabled).apply();
     }
 
     /** Whether the screen in use is the unfolded one (DuoTurns.unfoldedScreen). */

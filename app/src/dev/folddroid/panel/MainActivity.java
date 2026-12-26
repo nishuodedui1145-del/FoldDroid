@@ -929,7 +929,6 @@ public class MainActivity extends Activity {
      */
     static boolean rightEdgeForwardsToIos(android.content.Context c) {
         Device d = Device.current(c);
-        if (d == Device.DUO && DuoDisplay.lockLandscape(c) && !DuoDisplay.onUnfoldedScreen(c)) return true;
         return d.iphone()
                 && !c.getSharedPreferences("panel", MODE_PRIVATE).getBoolean(RIGHT_EDGE_HOME, true);
     }
@@ -1315,7 +1314,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean duoFixedLandscape() {
-        return duo && DuoDisplay.lockLandscape(this);
+        return duo && DuoDisplay.fixedLandscapeActive(this);
     }
 
     private void syncDuoFixedLandscape() {
@@ -1393,9 +1392,9 @@ public class MainActivity extends Activity {
     private void followDuoFold() {
         if (link == null || !duo) return;
         tellDuoHinge();
+        syncDuoFixedLandscape();
         link.refreshDisplayRotation();
         link.retellQuarterTurns();
-        syncDuoFixedLandscape();
         if (panel != null) {
             rateCheck.cancel();
             nextRateCheck = 0;
@@ -1580,6 +1579,7 @@ public class MainActivity extends Activity {
         syncDisplayRefreshRate();
         followDuoFold();
         syncDuoFixedLandscape();
+        if (duo && panel != null) panel.setDuoFillScreen(DuoDisplay.fillScreen(this));
         if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());
         if (mic != null) mic.focus(hasWindowFocus() && !isInPictureInPictureMode());
         if (mac && panel != null) panel.reloadMacPrefs();

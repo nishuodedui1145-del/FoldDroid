@@ -72,7 +72,7 @@ final class MotionSensors implements SensorEventListener {
     MotionSensors(Context context, PanelLink link) {
         this.context = context;
         this.link = link;
-        duoGravityOrientation = Device.current(context) == Device.DUO && DuoDisplay.lockLandscape(context);
+        duoGravityOrientation = Device.current(context) == Device.DUO && DuoDisplay.fixedLandscapeActive(context);
         manager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
         sensors[ACCELEROMETER] = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);

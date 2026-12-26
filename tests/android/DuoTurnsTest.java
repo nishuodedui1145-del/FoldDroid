@@ -86,5 +86,31 @@ public final class DuoTurnsTest {
             throw new AssertionError("Xiaomi 18 unfolded book-open");
         if (DuoTurns.deviceTurnsForPhysical(2, true, xiaomi18) != 3)
             throw new AssertionError("Xiaomi 18 unfolded 90deg CW");
+
+        // Quantized (Samsung Z Fold 8: 0/90/180) vs continuous hinge angle samples.
+        for (float q : new float[]{0f, 90f, 180f}) {
+            if (DuoTurns.isContinuousHingeSample(q))
+                throw new AssertionError("expected quantized sample for " + q);
+        }
+        for (float c : new float[]{1f, 45f, 87f, 93f, 179f}) {
+            if (!DuoTurns.isContinuousHingeSample(c))
+                throw new AssertionError("expected continuous sample for " + c);
+        }
+
+        // Ease-out angle interpolation for opening (86 -> 180) and closing (84 -> 0).
+        if (Math.abs(DuoTurns.easeOutAngle(86f, 180f, 0f) - 86f) > 1e-4f)
+            throw new AssertionError("easeOut open t=0");
+        if (Math.abs(DuoTurns.easeOutAngle(86f, 180f, 1f) - 180f) > 1e-4f)
+            throw new AssertionError("easeOut open t=1");
+        float openMid = DuoTurns.easeOutAngle(86f, 180f, 0.5f);
+        if (!(openMid > 133f && openMid < 180f))
+            throw new AssertionError("easeOut open midpoint: " + openMid);
+        if (Math.abs(DuoTurns.easeOutAngle(84f, 0f, 0f) - 84f) > 1e-4f)
+            throw new AssertionError("easeOut close t=0");
+        if (Math.abs(DuoTurns.easeOutAngle(84f, 0f, 1f) - 0f) > 1e-4f)
+            throw new AssertionError("easeOut close t=1");
+        float closeMid = DuoTurns.easeOutAngle(84f, 0f, 0.5f);
+        if (!(closeMid > 0f && closeMid < 42f))
+            throw new AssertionError("easeOut close midpoint: " + closeMid);
     }
 }
