@@ -26,8 +26,10 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
@@ -47,6 +49,7 @@ struct Buffer {
   uint64_t id;
   AHardwareBuffer* buffer;
   uint32_t width, height;
+  uint64_t used;
 };
 
 // The layer, held by the surface it lies on and by each transaction whose end is yet to come
@@ -90,7 +93,7 @@ static int32_t g_transform = ANATIVEWINDOW_TRANSFORM_IDENTITY;
 static int g_shown = 1;                       // the panel is on
 static int g_has_surface;                     // Android currently gave us a Surface (even if layer setup failed)
 static float g_alpha = 0;                     // how much the layer shows (Java's boot animation is under it)
-static int64_t g_frames;                      // frames the host has sent, all told
+static _Atomic int64_t g_frames;              // frames the host has sent, all told
 static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
 static int g_on_screen;                       // a frame of this client's is the layer's buffer
@@ -101,6 +104,7 @@ static uint32_t g_on_screen_seq;
 static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
 static int g_size_changed;                     // the frames' size is not the one last told
 static struct Buffer g_buffers[kBuffers];
+static uint64_t g_buffer_use;
 static int g_started;
 static float g_rate;      // the pictures a second the layer gets at most (0: not said)
 static float g_rate_set;  // what the layer was last told
@@ -141,10 +145,13 @@ static APerformanceHintManager* (*g_hint_mgr)(void);
 static APerformanceHintSession* (*g_hint_create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
 static int (*g_hint_update_target)(APerformanceHintSession*, int64_t);
 static int (*g_hint_report_work)(APerformanceHintSession*, int64_t);
+static int (*g_hint_notify_workload)(APerformanceHintSession*, bool, bool, const char*);
 static APerformanceHintSession* g_hint_session;
 static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate (g_lock)
+static int64_t g_guest_period_ns;             // nominal guest boot cadence, unaffected by battery saver (g_lock)
 static int64_t g_hint_applied_ns;             // the target the session was told (listener thread)
 static _Atomic float g_display_rate;          // live presented display refresh rate in Hz (0: unset)
+static const int64_t kHintIdleGapNs = 250000000LL;  // 250 ms: matches FrameHint::kIdleGapNs
 
 static int64_t mono_ns(void) {
   struct timespec ts;
@@ -163,6 +170,8 @@ static void hint_init_for_tid(int32_t tid) {
         dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
     g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
         dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
+    g_hint_notify_workload = (int (*)(APerformanceHintSession*, bool, bool, const char*))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_notifyWorkloadIncrease");
   }
   if (!g_hint_mgr || !g_hint_create || g_hint_session) return;
   APerformanceHintManager* mgr = g_hint_mgr();
@@ -183,11 +192,11 @@ static void hint_init_for_tid(int32_t tid) {
   }
 }
 
-// This revision uses the Android 13+ work-duration session API and omits the
-// Android 16 workload-increase hint (APerformanceHint_notifyWorkloadIncrease).
 // The layer's frame rate goes with the next transaction where it changed (g_lock held).
-// Prefer Android 12's ASurfaceTransaction_setFrameRateWithChangeStrategy so the panel holds
-// iOS's rate (e.g. 120 Hz) even when the picture stands still; fall back to Android 11's call.
+// Prefer Android 12's ASurfaceTransaction_setFrameRateWithChangeStrategy with FIXED_SOURCE
+// compatibility when requesting a positive rate so non-ARR/LTPO refresh selectors keep the
+// guest's cadence (e.g. 120 Hz) instead of dropping to divisors (60 Hz) or 90 Hz mid-motion;
+// fall back to Android 11's call.
 static void set_rate(ASurfaceTransaction* t) {
   static void (*set_strategy)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t, int8_t);
   static void (*set_compat)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t);
@@ -200,12 +209,14 @@ static void set_rate(ASurfaceTransaction* t) {
         dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setFrameRate");
   }
   if (!g_layer || g_rate == g_rate_set) return;
+  const int8_t compat = g_rate > 0.0f ? 1 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE */
+                                      : 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */;
   if (set_strategy) {
-    set_strategy(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */,
+    set_strategy(t, g_layer->control, g_rate, compat,
                  1 /* ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS */);
     g_rate_set = g_rate;
   } else if (set_compat) {
-    set_compat(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+    set_compat(t, g_layer->control, g_rate, compat);
     g_rate_set = g_rate;
   }
 }
@@ -590,9 +601,63 @@ static int64_t fence_time(int fd) {
   return t;
 }
 
+// Two distinct clocks: buffers applied to the layer vs. measured presentations.
+// Each counter has one writer. Export through JNI even when Android drops logcat.
+struct Intervals {
+  uint32_t generation;
+  int64_t last, max;
+  unsigned intervals, over33, over50, over100, idle, missing;
+};
+static struct Intervals applied, presented;
+static pthread_mutex_t interval_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void interval(struct Intervals* s, uint32_t generation, int64_t ns) {
+  pthread_mutex_lock(&interval_lock);
+  if (generation != s->generation) *s = (struct Intervals){.generation = generation};
+  if (ns <= 0) ++s->missing;
+  else if (ns > s->last) {
+    int64_t delta = ns - s->last;
+    if (s->last && delta > 1000000000LL) ++s->idle;
+    else if (s->last) {
+      ++s->intervals;
+      s->over33 += delta > 33333333;
+      s->over50 += delta > 50000000;
+      s->over100 += delta > 100000000;
+      if (delta > s->max) s->max = delta;
+    }
+    s->last = ns;
+  }
+  pthread_mutex_unlock(&interval_lock);
+}
+
+JNIEXPORT jstring JNICALL Java_dev_folddroid_panel_DisplayLink_frameSummary(JNIEnv* env, jclass cls) {
+  (void)cls;
+  pthread_mutex_lock(&interval_lock);
+  struct Intervals samples[] = {applied, presented};
+  pthread_mutex_unlock(&interval_lock);
+  char report[768];
+  const int64_t now = mono_ns();
+  size_t pos = 0;
+  for (int i = 0; i < 2; ++i) {
+    struct Intervals s = samples[i];
+    int n = snprintf(report + pos, sizeof report - pos,
+        "\n- %s gen=%u intervals=%u over33=%u over50=%u over100=%u max_us=%lld gaps_over_1s_excluded=%u missing=%u last_age_ms=%lld",
+        i ? "Present fence" : "Layer submit", s.generation, s.intervals, s.over33, s.over50,
+        s.over100, (long long)(s.max / 1000), s.idle, s.missing,
+        s.last > 0 && now >= s.last ? (long long)((now - s.last) / 1000000) : -1LL);
+    if (n < 0 || (size_t)n >= sizeof report - pos) break;
+    pos += n;
+  }
+  report[pos] = 0;
+  return (*env)->NewStringUTF(env, report);
+}
+
 static void* glass_main(void* arg) {
   (void)arg;
   pthread_setname_np(pthread_self(), "display-glass");
+  int64_t last = 0, start = 0, longest = 0;
+  uint32_t generation = 0;
+  unsigned gaps = 0, over33 = 0, over50 = 0, over100 = 0, missing = 0;
   for (;;) {
     pthread_mutex_lock(&g_glass_lock);
     while (!g_glass_count) pthread_cond_wait(&g_glass_changed, &g_glass_lock);
@@ -642,6 +707,38 @@ static void* glass_main(void* arg) {
       if (sent != (ssize_t)sizeof packet && !(sent < 0 && errno == EAGAIN)) shutdown(g_client, SHUT_RDWR);
     }
     pthread_mutex_unlock(&g_client_lock);
+    // Only measured, distinct present fences. Gaps can include an idle UI.
+    // Keep reporting outside the client lock, on this single consumer.
+    if (generation != frame.generation) {
+      generation = frame.generation;
+      last = start = longest = 0;
+      gaps = over33 = over50 = over100 = missing = 0;
+    }
+    interval(&presented, frame.generation, glass_ns);
+    if (glass_ns <= 0) {
+      if (++missing == 1) LOGI("present: fence timestamp unavailable gen=%u", generation);
+      continue;
+    }
+    if (glass_ns <= last) continue;
+    if (!last) {
+      start = last = glass_ns;
+      continue;
+    }
+    int64_t gap = glass_ns - last;
+    last = glass_ns;
+    if (gap > longest) longest = gap;
+    ++gaps;
+    over33 += gap > 33333333;
+    over50 += gap > 50000000;
+    over100 += gap > 100000000;
+    if (last - start >= 2000000000LL) {
+      LOGI("present: gen=%u end_ms=%lld span_ms=%lld intervals=%u over33=%u over50=%u over100=%u max_us=%lld missing=%u",
+           generation, (long long)(last / 1000000), (long long)((last - start) / 1000000),
+           gaps, over33, over50, over100, (long long)(longest / 1000), missing);
+      start = last;
+      longest = 0;
+      gaps = over33 = over50 = over100 = missing = 0;
+    }
   }
   return NULL;
 }
@@ -785,6 +882,25 @@ static int next_is_frame(int fd) {
   struct DisplayPacket next;
   return recv(fd, &next, sizeof next, MSG_PEEK | MSG_DONTWAIT) == sizeof next &&
          next.magic == kDisplayFrame;
+}
+
+// Checks whether a newer kDisplayFrame is already queued, even when preceded by its fd-less
+// kDisplayFrameTime header. Consumes only the timing packet (preserving it for the next loop
+// iteration) and never drops the current frame on a timing header alone.
+static int peek_next_frame(int fd, uint32_t* timed_seq, int64_t* timed_ns) {
+  struct DisplayPacket next;
+  if (recv(fd, &next, sizeof next, MSG_PEEK | MSG_DONTWAIT) != (ssize_t)sizeof next) return 0;
+  const int kind = display_next_packet_kind(next.magic);
+  if (kind == 1) return 1;
+  if (kind == 2) {
+    if (recv(fd, &next, sizeof next, MSG_DONTWAIT) == (ssize_t)sizeof next &&
+        next.magic == kDisplayFrameTime) {
+      *timed_seq = next.a;
+      *timed_ns = (int64_t)((uint64_t)next.c << 32 | next.b);
+      return next_is_frame(fd);
+    }
+  }
+  return 0;
 }
 
 // Listener only. Neither the UI nor the release callbacks need to wait for a commit.
@@ -1077,6 +1193,7 @@ static void serve(int fd) {
   // The time sent ahead of a frame ('IDTM'), and the sequence of the frame it is of.
   uint32_t timed_seq = 0;
   int64_t timed_ns = 0;
+  int64_t last_frame_ns = 0;
   for (;;) {
     struct DisplayPacket p;
     _Alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int) * 4)];
@@ -1116,7 +1233,18 @@ static void serve(int fd) {
         if (g_buffers[i].buffer && g_buffers[i].id == id) slot = i;
       for (int i = 0; slot < 0 && i < kBuffers; ++i)
         if (!g_buffers[i].buffer) slot = i;
-      if (slot < 0) slot = (int)(id % kBuffers);
+      if (slot < 0) {
+        // When all slots are full (e.g. after dynamic display resizes on a multi-panel device),
+        // evict the least-recently-used buffer, preferring stale dimensions over active ones.
+        int stale = -1, oldest = 0;
+        for (int i = 0; i < kBuffers; ++i) {
+          if (g_buffers[i].used < g_buffers[oldest].used) oldest = i;
+          if ((g_buffers[i].width != p.c || g_buffers[i].height != p.d) &&
+              (stale < 0 || g_buffers[i].used < g_buffers[stale].used))
+            stale = i;
+        }
+        slot = stale >= 0 ? stale : oldest;
+      }
       if (g_buffers[slot].buffer && g_buffers[slot].id == id) {
         // The same buffer again (the host forgets what this end knows while the panel has no
         // surface): the handle held stays. Both carry the buffer's id, which SurfaceFlinger
@@ -1124,9 +1252,10 @@ static void serve(int fd) {
         // new handle is sent as cached, and each frame in it would be lost ("invalid buffer id").
         AHardwareBuffer_release(buffer);
         g_buffers[slot].width = p.c, g_buffers[slot].height = p.d;
+        g_buffers[slot].used = ++g_buffer_use;
       } else {
         if (g_buffers[slot].buffer) AHardwareBuffer_release(g_buffers[slot].buffer);
-        g_buffers[slot] = (struct Buffer){id, buffer, p.c, p.d};
+        g_buffers[slot] = (struct Buffer){id, buffer, p.c, p.d, ++g_buffer_use};
       }
       pthread_mutex_unlock(&g_lock);
     } else if (p.magic == kDisplayFrameTime) {
@@ -1153,19 +1282,42 @@ static void serve(int fd) {
       // Its time, where one came ahead of it that the screen can still keep it to: one long
       // past or far off is no refresh's.
       int64_t t0 = mono_ns();
+      if (g_hint_session && g_hint_notify_workload && last_frame_ns > 0 &&
+          t0 - last_frame_ns > kHintIdleGapNs) {
+        g_hint_notify_workload(g_hint_session, true, false, "idroid-display-resume");
+      }
+      last_frame_ns = t0;
       int64_t not_before_ns = id && timed_ns && timed_seq == p.c ? timed_ns : 0;
       if (not_before_ns < t0 - 1000000000LL || not_before_ns > t0 + 250000000LL) not_before_ns = 0;
       timed_ns = 0;
-      int skip = not_before_ns ? 0 : superseded(fd);
+      // If the physical display is genuinely capped slower than the guest's nominal cadence
+      // (e.g. 60 Hz thermal/power cap on a 120 Hz guest), holding frames to 120 Hz desired
+      // present times creates queue buildup; let SurfaceFlinger present ASAP with coalescing.
+      const int64_t live_period_ns =
+          display_refresh_period_ns(atomic_load_explicit(&g_display_rate, memory_order_relaxed));
+      pthread_mutex_lock(&g_lock);
+      const int64_t guest_period_ns = g_guest_period_ns > 0 ? g_guest_period_ns
+                                                            : (g_rate > 10.0f ? g_hint_target_ns : 0);
+      pthread_mutex_unlock(&g_lock);
+      if (not_before_ns && display_rate_is_throttled(guest_period_ns, live_period_ns)) not_before_ns = 0;
+      int skip = not_before_ns
+                     ? display_should_skip_late_frame(not_before_ns, t0,
+                                                      peek_next_frame(fd, &timed_seq, &timed_ns))
+                     : superseded(fd);
       t0 = mono_ns();
       pthread_mutex_lock(&g_lock);
       struct Buffer* b = NULL;
       for (int i = 0; i < kBuffers; ++i)
-        if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
+        if (g_buffers[i].buffer && g_buffers[i].id == id) {
+          b = &g_buffers[i];
+          b->used = ++g_buffer_use;
+          break;
+        }
       int resized = 0;
       const int had_frame = b && g_layer;
-      if (had_frame) ++g_frames;
+      if (had_frame) atomic_fetch_add_explicit(&g_frames, 1, memory_order_relaxed);
       if (had_frame && !skip) {
+        interval(&applied, g_generation, t0);
         apply(b->buffer, b->width, b->height, fence, p.c, p.d, not_before_ns);
         resized = g_size_changed;
         g_size_changed = 0;
@@ -1301,6 +1453,7 @@ static void pin_to_perf_cores(void) {
 
 static void* listen_main(void* arg) {
   const char* name = arg;
+  pthread_setname_np(pthread_self(), "display-link");
   setpriority(PRIO_PROCESS, 0, -8);
   pin_to_perf_cores();
   pthread_mutex_lock(&g_lock);
@@ -1491,8 +1644,10 @@ JNIEXPORT void JNICALL Java_dev_folddroid_panel_DisplayLink_setPacing(JNIEnv* en
   if (g_on_commit) pace(period_ns, duration_ns, drag);
 }
 
-// How many pictures a second the host sends at most.
-JNIEXPORT void JNICALL Java_dev_folddroid_panel_DisplayLink_setFrameRate(JNIEnv* env, jclass cls, jfloat hz) {
+// How many pictures a second the layer asks for (`hz`, possibly capped by battery saver) and
+// the guest's nominal boot cadence (`guest_hz`).
+JNIEXPORT void JNICALL Java_dev_folddroid_panel_DisplayLink_setFrameRate(
+    JNIEnv* env, jclass cls, jfloat hz, jfloat guest_hz) {
   (void)env;
   (void)cls;
   pthread_mutex_lock(&g_lock);
@@ -1500,6 +1655,8 @@ JNIEXPORT void JNICALL Java_dev_folddroid_panel_DisplayLink_setFrameRate(JNIEnv*
   // Only recorded here: the listener applies a changed target before the next frame it
   // reports (g_hint_applied_ns), so the session's calls stay on that one thread.
   if (hz > 10.0f) g_hint_target_ns = (int64_t)(1000000000.0 / hz);
+  const float nominal = guest_hz > 10.0f ? guest_hz : hz;
+  if (nominal > 10.0f) g_guest_period_ns = (int64_t)(1000000000.0 / nominal);
   if (g_layer && g_rate != g_rate_set) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     set_rate(t);
@@ -1552,10 +1709,8 @@ JNIEXPORT void JNICALL Java_dev_folddroid_panel_DisplayLink_setAlpha(JNIEnv* env
 JNIEXPORT jlong JNICALL Java_dev_folddroid_panel_DisplayLink_frameCount(JNIEnv* env, jclass cls) {
   (void)env;
   (void)cls;
-  pthread_mutex_lock(&g_lock);
-  int64_t n = g_frames;
-  pthread_mutex_unlock(&g_lock);
-  return n;
+  // Input progress checks must never wait for the Surface transaction lock.
+  return atomic_load_explicit(&g_frames, memory_order_relaxed);
 }
 
 // The size of the picture the host's frames carry, as the last one said it, in one read: width

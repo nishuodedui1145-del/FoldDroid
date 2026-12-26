@@ -39,9 +39,9 @@ public final class SetupActivity extends Activity {
     private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, FIRMWARE, FIRST_BOOT }
 
     /** An extra: the guide starts at the firmware step (a device whose system Settings deleted). */
-    static final String FIRMWARE_STEP = "dev.folddroid.panel.setup.FIRMWARE";
+    static final String FIRMWARE_STEP = "dev.idroid.o3.setup.FIRMWARE";
     /** Opens at the GPU step after a host startup failure (Kernel.gpuRequired). */
-    static final String GPU_STEP = "dev.folddroid.panel.setup.GPU";
+    static final String GPU_STEP = "dev.idroid.o3.setup.GPU";
 
     private Ui ui;
     private int WHITE, GREY, GREEN, BLUE, AMBER, RED, CARD;  // the palette (Ui), under the names the code reads
@@ -568,7 +568,7 @@ public final class SetupActivity extends Activity {
         if (!Gpu.supportsHost()) {
             if (allowed) {
                 item(R.string.gpu_title, getString(R.string.gpu_old_android), AMBER);
-                if (Device.current(this) == Device.PHONE) text(body, getString(R.string.gpu_camera_unavailable), 14, GREY);
+                if (Device.current(this).iphone()) text(body, getString(R.string.gpu_camera_unavailable), 14, GREY);
             } else {
                 item(R.string.gpu_title, getString(R.string.gpu_required_android), RED);
                 sayWhatChanged();
@@ -605,7 +605,7 @@ public final class SetupActivity extends Activity {
         if (unsupported) sayWhatChanged();
         if (gpu == Gpu.Probe.NO_HOST || gpu == Gpu.Probe.REFUSED || gpu == Gpu.Probe.FAILED) {
             if (unsupported) text(body, getString(R.string.gpu_required_report), 14, GREY);
-            else if (allowed && Device.current(this) == Device.PHONE)
+            else if (allowed && Device.current(this).iphone())
                 text(body, getString(R.string.gpu_camera_unavailable), 14, GREY);
             String detail = Gpu.probeDetail(this, gpu);
             text(body, detail, 14, GREY);

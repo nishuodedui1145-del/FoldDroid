@@ -84,8 +84,11 @@ func TestWriteIdentityDevices(t *testing.T) {
 			"panel_width=1488", "panel_height=2266", "panel_ppi=326",
 		}},
 		{"iPhone19,4", "V68AP", "V68", []string{
-			"hostname=iPhone",
-			"panel_width=1878", "panel_height=2670", "panel_ppi=430",
+			"panel_width=1398", "panel_height=2034", "panel_ppi=460",
+			"panel2_width=2007", "panel2_height=2853",
+			"kern_version=Darwin Kernel Version 27.2.0: Tue Oct 13 23:50:12 PDT 2026; root:xnu-13432.52.2~7/RELEASE_ARM64_T8160",
+			"cpu_subtype=12",
+			"boot_args=display-support=3",
 		}},
 		// A model with no built-in panel on record gets no panel or hostname
 		// lines: ikernel's defaults stand for those.

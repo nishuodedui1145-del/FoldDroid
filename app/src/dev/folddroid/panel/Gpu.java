@@ -251,12 +251,16 @@ final class Gpu {
                     Collections.addAll(cmd, "--mode", geom[0] + "x" + geom[1]);
                 } else if (drawn != null) {
                     Collections.addAll(cmd, "--mode", drawn.mode());
+                } else if (device == Device.DUO) {
+                    int[] panel = DuoDisplay.shown(c);
+                    Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                 } else if (device != Device.WATCH) {
                     int[] panel = panel(home);
                     if (panel != null)
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                 }
-                if (a.probe != Probe.SERVICES) Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
+                if (a.probe != Probe.SERVICES)
+                    Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
                 String socket = newSocket(false);
                 cmd.add(socket);
                 long from = log.length();
@@ -270,10 +274,10 @@ final class Gpu {
                         beforeOptions.run();
                         prepDone = true;
                     }
-                    if (device == Device.PHONE || device == Device.DUO || device == Device.PAD) {
+                    if (device.iphone() || device == Device.PAD) {
                         try {
                             File root = new File(home, "root");
-                            if (device == Device.PHONE && (probe == Probe.SERVICES || probe == Probe.APPS))
+                            if (device.iphone() && (probe == Probe.SERVICES || probe == Probe.APPS))
                                 PosterCache.refresh(root);
                             else PosterCache.refreshEmpty(root);
                         } catch (IOException e) {
@@ -281,7 +285,7 @@ final class Gpu {
                         }
                     }
                     if (a.probe == Probe.SERVICES)
-                        return serviceOptions(home, socket, true, device == Device.PHONE && enableCamera);
+                        return serviceOptions(home, socket, true, device.iphone() && enableCamera);
                     List<String> o = options(c, home, socket, device, a, enableCamera);
                     if (probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
@@ -312,13 +316,29 @@ final class Gpu {
         Collections.addAll(options, "--gpu", socket);
         // An earlier boot may have installed the ISP. Leave its files intact.
         // IOKit omits the camera if cameracaptured cannot use the GPU.
-        boolean capture = enableCamera && hasCameraProvider(home);
+        boolean provider = hasCameraProvider(home);
+        boolean capture = enableCamera && provider;
+        String cameraOption;
         if (restricted) {
             Collections.addAll(options, "--gpu-only", "MercuryPosterExtension", "--gpu-only", "CollectionsPoster");
             if (capture) Collections.addAll(options, "--gpu-only", "cameracaptured");
+            cameraOption = capture ? "--gpu-only cameracaptured"
+                    : "none (restricted: cameracaptured gets no GPU)";
         } else if (!capture) {
             Collections.addAll(options, "--gpu-not", "cameracaptured");
+            cameraOption = "--gpu-not cameracaptured";
+        } else {
+            cameraOption = "none (cameracaptured unrestricted)";
         }
+        // The camera's GPU gate in one line: whether the setting asked for a
+        // camera, whether an ISP file is in the root (a file's presence only:
+        // it does not say this boot's preparation succeeded or the guest
+        // service started), and the parameter ikernel finally got. A black
+        // guest camera otherwise leaves a gated-out cameracaptured looking
+        // like a guest that never connected.
+        Log.i(TAG, "camera GPU gate: enableCamera=" + enableCamera
+                + " hasCameraProvider=" + provider + " restricted=" + restricted
+                + " capture=" + capture + " option=" + cameraOption);
         return options;
     }
 

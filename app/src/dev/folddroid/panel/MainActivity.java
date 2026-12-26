@@ -23,7 +23,7 @@ import android.window.OnBackInvokedDispatcher;
  * is no side button (iOS is set not to lock: tools/fwprep/data.go).
  */
 public class MainActivity extends Activity {
-    static final String ACTION_MAC_RESTARTED = "dev.folddroid.panel.MAC_RESTARTED";
+    static final String ACTION_MAC_RESTARTED = "dev.idroid.o3.MAC_RESTARTED";
     /** Wait before re-hiding unexpectedly visible bars so transient swipe peeks are not fought. */
     private static final long IMMERSIVE_REHIDE_DELAY_MS = 500;
 
@@ -33,6 +33,7 @@ public class MainActivity extends Activity {
     private MicLink mic;
     private final BluetoothPower bluetooth = new BluetoothPower(this);
     private MotionLink motionLink;
+    private DuoHinge duoHinge;  // an iPhone Duo's: the foldable's own hinge
     private AudioLink sound;
     private CameraLink camera;
     private HapticLink haptics;         // iOS's haptics, for this device's motor
@@ -63,6 +64,7 @@ public class MainActivity extends Activity {
     private int lastRefreshDisplayId;
     private float lastRefreshModeHz;
     private float lastRefreshLiveHz;
+    private float reportedHz;  // keep checking a low Android rate after a measured recovery
     private boolean lastRefreshCapped;
     private int lastDisplayRotationState = -1;
     private int lastDisplayId = -1;
@@ -80,6 +82,7 @@ public class MainActivity extends Activity {
                 if (state == -1 || state != lastDisplayRotationState || id != lastDisplayId) {
                     lastDisplayRotationState = state;
                     lastDisplayId = id;
+                    followDuoFold();
                     panel.syncRotation();
                     panel.refreshGestureExclusion();
                 }
@@ -169,13 +172,39 @@ public class MainActivity extends Activity {
         syncDisplayRefreshRate(currentDisplay());
     }
 
+    /**
+     * Returns the refresh-rate ceiling for the active display mode group. Non-ARR multi-mode LTPO
+     * panels switch `Display.getMode()` itself down to 90/60 Hz while idle; using the highest
+     * seamless alternative rate in the mode group lets native code distinguish idle drops from
+     * sustained thermal/power caps.
+     */
+    static float displayModeCeilingHz(float modeHz, float[] alternativeRates) {
+        float best = Float.isFinite(modeHz) && modeHz > 0f ? modeHz : 0f;
+        if (alternativeRates != null) {
+            for (float alt : alternativeRates) {
+                if (Float.isFinite(alt) && alt > best) best = alt;
+            }
+        }
+        return best;
+    }
+
     private void syncDisplayRefreshRate(android.view.Display d) {
+        syncDisplayRefreshRate(d, 0);
+    }
+
+    private void syncDisplayRefreshRate(android.view.Display d, int observedHz) {
         if (d == null) return;
-        // Pass both active mode and live render rate so native code can accept skin-temperature or
-        // vendor thermal caps while ignoring idle LTPO dips when frames are not flowing.
+        // Pass both active mode-group ceiling and live render rate so native code can accept
+        // skin-temperature or vendor thermal caps while ignoring idle LTPO/VRR mode dips when
+        // frames are not flowing.
         android.view.Display.Mode mode = d.getMode();
-        float modeHz = mode != null ? mode.getRefreshRate() : 0f;
+        float[] altRates = (mode != null && Build.VERSION.SDK_INT >= 31)
+                ? mode.getAlternativeRefreshRates() : null;
+        float modeHz = mode != null ? displayModeCeilingHz(mode.getRefreshRate(), altRates) : 0f;
         float liveHz = d.getRefreshRate();
+        reportedHz = liveHz;
+        if (observedHz > liveHz && modeHz >= observedHz - 1 && !isDisplayRateCapped())
+            liveHz = Math.min(modeHz, observedHz);
         if (!(modeHz > 0f || liveHz > 0f)) return;
         int displayId = d.getDisplayId();
         boolean capped = isDisplayRateCapped();
@@ -201,6 +230,7 @@ public class MainActivity extends Activity {
     private boolean watch;
     private WatchTimerWake timerWake;
     private boolean mac;
+    private boolean duo;
     private android.widget.FrameLayout macRoot;
     private int lastDensityDpi;
     private MacControls macControls;
@@ -468,6 +498,7 @@ public class MainActivity extends Activity {
         tv = device == Device.TV;
         watch = device == Device.WATCH;
         mac = device == Device.MAC;
+        duo = device == Device.DUO;
         phone = device == Device.PHONE;
         lastDensityDpi = getResources().getConfiguration().densityDpi;
         if (mac) {
@@ -534,17 +565,15 @@ public class MainActivity extends Activity {
             root.addView(performance, overlayParams);
         }
         setContentView(root);
-        if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
+        if (device.iphone() && hasPip(this)) panel.onLayout(this::updatePip);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
         if (!tv && Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
         if (!watch) Installer.recover(this);
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
-        if (device == Device.PHONE) {
-            quickActions = new GuestQuickActions(this, panel);
-            bootHelp = new BootHelp(this);
-        }
+        if (device.iphone()) quickActions = new GuestQuickActions(this, panel);
+        if (device.iphone()) bootHelp = new BootHelp(this);
         if (savedInstanceState == null) handleQuickActions(getIntent());
         else pendingQuickActions = savedInstanceState.getBoolean("pending_quick_actions", false);
         UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
@@ -899,12 +928,14 @@ public class MainActivity extends Activity {
      * iPad, Watch, and Mac guests preserve their existing right-edge Back behavior.
      */
     static boolean rightEdgeForwardsToIos(android.content.Context c) {
-        return Device.current(c) == Device.PHONE
+        Device d = Device.current(c);
+        if (d == Device.DUO && DuoDisplay.lockLandscape(c) && !DuoDisplay.onUnfoldedScreen(c)) return true;
+        return d.iphone()
                 && !c.getSharedPreferences("panel", MODE_PRIVATE).getBoolean(RIGHT_EDGE_HOME, true);
     }
 
     private boolean wantsScreenPin() {
-        return Device.current(this) == Device.PHONE
+        return Device.current(this).iphone()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIN_SCREEN, false);
     }
 
@@ -961,7 +992,7 @@ public class MainActivity extends Activity {
      * at most, plus 4: a touch on the picture's own edge is iOS's, one in the strip Android's.
      */
     private boolean leavesRoomAtTop() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return Build.VERSION.SDK_INT >= 30 && Device.current(this).iphone()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(STATUS_ROOM, false);
     }
 
@@ -970,7 +1001,7 @@ public class MainActivity extends Activity {
      * while keeping Android's navigation bar hidden (API 30+, phone, off by default).
      */
     private boolean leavesRoomAtBottom() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return Build.VERSION.SDK_INT >= 30 && Device.current(this).iphone()
                 && !keepsNavigationBar()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(BOTTOM_ROOM, false);
     }
@@ -981,7 +1012,7 @@ public class MainActivity extends Activity {
      * reveal Android's bar instead (three-button navigation, or gestures on some devices).
      */
     private boolean keepsNavigationBar() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return Build.VERSION.SDK_INT >= 30 && Device.current(this).iphone()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(NAV_BAR, false);
     }
 
@@ -1215,7 +1246,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean wantsPip() {
-        return Device.current(this) == Device.PHONE && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
+        return Device.current(this).iphone() && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
     }
 
     // Use the displayed panel, excluding any letterboxing. The guest keeps its boot geometry.
@@ -1283,11 +1314,27 @@ public class MainActivity extends Activity {
         if (orientationLock != null) applyRequestedOrientation(orientationLock.currentRequestedOrientation());
     }
 
+    private boolean duoFixedLandscape() {
+        return duo && DuoDisplay.lockLandscape(this);
+    }
+
+    private void syncDuoFixedLandscape() {
+        if (!duo) return;
+        boolean fixed = duoFixedLandscape();
+        if (panel != null) panel.setDuoFixedLandscape(fixed);
+        if (link != null) link.setDuoGravityOrientation(fixed);
+        syncRequestedOrientation();
+        if (panel != null) panel.refreshGestureExclusion();
+    }
+
     private void applyRequestedOrientation(int orientation) {
         if (watch || mac || isFinishing() || isDestroyed() || isInPictureInPictureMode()) return;
+        boolean fixed = duoFixedLandscape();
+        if (fixed) orientation = DuoDisplay.fixedLandscapeOrientation(this);
+        if (panel != null)
+            panel.setPortraitLocked(!fixed && orientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         if (orientation != appliedOrientation) {
             appliedOrientation = orientation;
-            panel.setPortraitLocked(orientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
             int previous = getRequestedOrientation();
             setRequestedOrientation(orientation);
             android.view.Display display = currentDisplay();
@@ -1337,12 +1384,51 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * An iPhone Duo shows the panel its hinge says (DuoDisplay): the foldable's hinge angle
+     * (DuoHinge), kept on the side of the screen in use, or without the sensor the screen in use
+     * alone, flat for the unfolded screen and shut for the folded one. iOS moves to the inner
+     * panel or the outer one by itself as the phone opens or closes.
+     */
+    private void followDuoFold() {
+        if (link == null || !duo) return;
+        tellDuoHinge();
+        link.refreshDisplayRotation();
+        link.retellQuarterTurns();
+        syncDuoFixedLandscape();
+        if (panel != null) {
+            rateCheck.cancel();
+            nextRateCheck = 0;
+            panel.removeCallbacks(renewDuoRate);
+            panel.postOnAnimation(renewDuoRate);
+        }
+    }
+
+    private final Runnable renewDuoRate = () -> {
+        if (canCheckRate()) panel.renewDuoMode();
+    };
+
+    void duoSurfaceSettled(PanelView view) {
+        if (!duo || view != panel) return;
+        rateCheck.cancel();
+        nextRateCheck = 0;
+        syncDisplayRefreshRate();
+        renewDuoRate.run();
+    }
+
+    private void tellDuoHinge() {
+        if (link == null) return;
+        boolean inner = DuoDisplay.onUnfoldedScreen(this);
+        link.hinge(duoHinge != null ? duoHinge.told(inner) : inner ? 180f : 0f, inner);
+    }
+
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (link != null) link.refreshDisplayRotation();
         if (motionLink != null) motionLink.refreshDisplay(this);
         syncGuestDisplay();
+        followDuoFold();
         if (newConfig.densityDpi != lastDensityDpi) {
             lastDensityDpi = newConfig.densityDpi;
             if (panel != null) panel.onDensityChanged();
@@ -1380,10 +1466,79 @@ public class MainActivity extends Activity {
         a.runOnUiThread(a::applyPanelBrightness);
     }
 
+    private long nextRateCheck;
+    private int rateLogs;
+    private final RateCheck rateCheck = new RateCheck();
+
+    private final class RateCheck implements android.view.Choreographer.FrameCallback {
+        int remaining;
+        long previous, shortest, longest;
+        boolean pending;
+
+        void start() {
+            if (pending) return;
+            pending = true;
+            remaining = 0;
+            android.view.Choreographer.getInstance().postFrameCallback(this);
+        }
+
+        void cancel() {
+            if (pending) android.view.Choreographer.getInstance().removeFrameCallback(this);
+            pending = false;
+        }
+
+        @Override public void doFrame(long time) {
+            if (!canCheckRate()) {
+                pending = false;
+                return;
+            }
+            if (remaining == 0) {
+                shortest = Long.MAX_VALUE;
+                longest = 0;
+                remaining = 4;
+            } else {
+                shortest = Math.min(shortest, time - previous);
+                longest = Math.max(longest, time - previous);
+                --remaining;
+            }
+            previous = time;
+            if (remaining > 0) {
+                android.view.Choreographer.getInstance().postFrameCallback(this);
+                return;
+            }
+            pending = false;
+            android.view.Display d = currentDisplay();
+            if (d == null || d.getDisplayId() != lastRefreshDisplayId) return;
+            int request = panel.localDuoRate();
+            float live = d.getRefreshRate();
+            int observed = DuoRecovery.fasterCadence(shortest, longest, request, live, lastRefreshModeHz);
+            if (rateLogs++ < 40)
+                android.util.Log.i("iDroidDisplay", "Duo request=" + request + " live=" + live
+                        + " ceiling=" + lastRefreshModeHz + " vsyncNs=" + shortest + ".." + longest
+                        + " recovery=" + observed);
+            syncDisplayRefreshRate(d, observed);
+            nextRateCheck = android.os.SystemClock.uptimeMillis()
+                    + DuoRecovery.checkDelay(request, lastRefreshLiveHz);
+        }
+    }
+
+    private boolean canCheckRate() {
+        return duo && resumed && panel != null && hasWindowFocus() && !isInPictureInPictureMode()
+                && !isDisplayRateCapped() && panel.localDuoRate() >= 90;
+    }
+
     @Override
     public void onUserInteraction() {
         super.onUserInteraction();
         bluetooth.input();
+        if (duo && android.os.SystemClock.uptimeMillis() >= nextRateCheck && canCheckRate()) {
+            nextRateCheck = android.os.SystemClock.uptimeMillis() + 3000;
+            int request = panel.localDuoRate();
+            if (reportedHz < request - 1) {
+                if (lastRefreshLiveHz < request - 1) panel.voteSurfaceRate(request);
+                rateCheck.start();
+            }
+        }
     }
 
     /**
@@ -1423,6 +1578,8 @@ public class MainActivity extends Activity {
         bluetooth.focus(hasWindowFocus() && !isInPictureInPictureMode());
         syncGuestDisplay();
         syncDisplayRefreshRate();
+        followDuoFold();
+        syncDuoFixedLandscape();
         if (quickActions != null) quickActions.setActive(!isInPictureInPictureMode());
         if (mic != null) mic.focus(hasWindowFocus() && !isInPictureInPictureMode());
         if (mac && panel != null) panel.reloadMacPrefs();
@@ -1464,6 +1621,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        rateCheck.cancel();
+        if (panel != null) panel.removeCallbacks(renewDuoRate);
         bluetooth.focus(false);
         returnKey.cancel();
         inputFocus(false);
@@ -1522,6 +1681,10 @@ public class MainActivity extends Activity {
         startGeneration++;
         volumeHandler.removeCallbacks(stopLinkWhenLockSettles);  // back: the link stays
         linkRetiring = false;
+        if (Device.current(this) == Device.DUO) {
+            if (duoHinge == null) duoHinge = new DuoHinge(this, this::tellDuoHinge);
+            duoHinge.start();
+        }
         if (watch && panel != null && link != null) timerWake = new WatchTimerWake(this, panel, link);
         if (displayManager != null) {
             if (Build.VERSION.SDK_INT >= 36) registerDisplayListenerApi36();
@@ -1629,7 +1792,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(ringerMode, ringer);
         if (external != null) external.start();
-        if (Device.current(this) == Device.PHONE) motionLink = MotionLink.start(this);
+        if (Device.current(this).iphone()) motionLink = MotionLink.start(this);
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
         CellularLink.start(this);  // the same for the phone's SIM cards, where the user turned that on
         // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
@@ -1905,6 +2068,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 29) unregisterThermalListener();
         lastDisplayRotationState = -1;
         if (orientationLock != null) orientationLock.stop();
+        if (duoHinge != null) duoHinge.stop();
         if (camera != null) camera.pause();
         if (haptics != null) { haptics.close(); haptics = null; }
         volumeHandler.removeCallbacks(volumePoll);

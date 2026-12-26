@@ -19,7 +19,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v42\n"
+const launchdPruneVersion = "p1-2-v43\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -139,6 +139,7 @@ var launchdDisabledLabels = []string{
 	"com.apple.proactiveeventtrackerd",
 	"com.apple.Maps.geocorrectiond",
 	"com.apple.ap.adprivacyd",
+	"com.apple.ap.promotedcontentd",
 
 	// Background Duet / proactive / AI / Fitness+ schedulers that trigger boot storms.
 	"com.apple.contextstored",

@@ -11,10 +11,10 @@ import java.nio.file.Files;
 
 /**
  * Each device has its own firmware. tools/fwprep/install.go lists the downloadable ones.
- * The iPhone uses files/ itself. Apple Watch, iPad, Mac, Apple TV and HomeView use
- * files/watch/, files/pad/, files/mac/, files/tv/ and files/homeview/. The welcome screen or
- * Settings selects one device at a time and records its model in files/device, absent for the
- * phone.
+ * The iPhone uses files/ itself. iPhone Duo, Apple Watch, iPad, Mac, Apple TV and HomeView use
+ * files/duo/, files/watch/, files/pad/, files/mac/, files/tv/ and files/homeview/. The welcome
+ * screen or Settings selects one device at a time and records its model in files/device, absent
+ * for the phone.
  */
 enum Device {
     PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.2.1", "24B156", null,
@@ -32,8 +32,9 @@ enum Device {
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L, 1170f / 2532f, 1170),
     /**
-     * iPhone Duo (V68AP), foldable iOS 27.2.1 (24B91034). Uses dyld_shared_cache_arm64e_x1
-     * and native inner/outer panels (1878x2670@430 inner, 1398x2034@460 outer).
+     * iPhone Duo (V68AP, T8160): its own build of iOS 27.2.1, for arm64e_x1, laid out as the
+     * phone's. Two panels, the outer one (1398x2034@460) and the inner one it unfolds to
+     * (2007x2853@460, DuoDisplay); the shape here is the outer one's.
      */
     DUO("iPhone19,4", "iPhone Duo", "iPhone", "iOS", "27.2.1", "24B91034", "duo",
             "https://updates.cdn-apple.com/2026FallFCS/a553d457-a2b6-4b9d-86f9-2f9d67631fd6/"
@@ -45,9 +46,10 @@ enum Device {
                     "141-28400-104.dmg.aea",
                     "141-28898-100.dmg.aea"
             },
+            // The ZIP stores 74466 bytes for the tree. fwprep checks its 74522 bytes after inflation.
             new long[] {74466L, 8957299L, 2415919104L, 9529458688L},
-            new long[] {16_500_000_000L, 7_400_000_000L, 10_000_000L, 10_000_000L, 300_000_000L},
-            55_000_000_000L, 1878f / 2670f, 1878),
+            new long[] {16_500_000_000L, 6_400_000_000L, 10_000_000L, 10_000_000L, 300_000_000L},
+            55_000_000_000L, 1398f / 2034f, 1398),
     /** Apple Watch Series 9, 41 mm. Its firmware has no OS cryptex: the shared cache is on the System volume. */
     WATCH("Watch7,1", "Apple Watch Series 9", "Apple Watch", "watchOS", "27.2", "24S118", "watch",
             "https://updates.cdn-apple.com/2026FallFCS/fullrestores/142-48899/8300757E-0764-4393-ACB8-F3B486BF7D19/"
@@ -170,6 +172,11 @@ enum Device {
      */
     boolean ios() {
         return this == PHONE || this == DUO || this == PAD;
+    }
+
+    /** Whether the device is an iPhone: the phone's own controls (quick actions, picture in picture). */
+    boolean iphone() {
+        return this == PHONE || this == DUO;
     }
 
     /** Whether the device runs tvOS, as an Apple TV and a HomeView do. */

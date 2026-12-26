@@ -117,7 +117,7 @@ final class Kernel {
 
     static synchronized State safeBoot(Context c) throws IOException {
         if (shuttingDown) return State.FAILED;
-        if (Device.current(c) != Device.PHONE || !hasFirmware(c) || Setup.needed(c))
+        if (!Device.current(c).iphone() || !hasFirmware(c) || Setup.needed(c))
             throw new IOException(c.getString(R.string.safe_setup));
         if (DownloadService.running())
             throw new IOException(c.getString(R.string.settings_device_busy));
@@ -129,7 +129,7 @@ final class Kernel {
             Gpu.Probe probe = Gpu.probe(c);
             if (probe.cpuRendering())
                 throw new IOException(c.getString(!Gpu.supportsHost() ? R.string.gpu_required_android
-                        : probe == Gpu.Probe.REFUSED ? R.string.gpu_required : probe.message(Device.PHONE, false)));
+                        : probe == Gpu.Probe.REFUSED ? R.string.gpu_required : probe.message(Device.current(c), false)));
         }
         offline(c);
         return boot(c, true);
@@ -172,7 +172,7 @@ final class Kernel {
         // Before the options below are taken out: any kernel option makes this a custom boot.
         boolean customArgs = !extra.isEmpty();
         BootStats.CarPlayMode carPlay = BootStats.takeCarPlay(extra);
-        if (device != Device.PHONE) extra = BootStats.withoutPhonePackageFlags(extra);
+        if (!device.iphone()) extra = BootStats.withoutPhonePackageFlags(extra);
         java.util.List<String> decoders = takeDecoderOptions(extra, device == Device.MAC);
         String customSerial = serial(c);
         String bootSerial = resolveBootSerial(defaultSerial(c), customSerial, extra);
@@ -182,7 +182,7 @@ final class Kernel {
         new InstallJobs(home).discardPreviews();
         String panelSocket = PanelLink.socketPath(c).getPath();
         java.util.List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
-        if (device == Device.PHONE && program.isEmpty() && panelEnabled(extra, panelSocket))
+        if (device.iphone() && program.isEmpty() && panelEnabled(extra, panelSocket))
             boot.watchPhone(Setup.firstBoot(c));
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         java.util.List<String> cmd = new java.util.ArrayList<>();
@@ -203,8 +203,8 @@ final class Kernel {
         cmd.add("--torch-socket");
         cmd.add(TorchLink.socketPath(c).getPath());
         // Let iOS own its Bluetooth switch even before Android grants radio access.
-        boolean bluetooth = device == Device.PHONE && !safe && BluetoothLink.supported(c);
-        boolean regularPhone = bluetooth && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
+        boolean bluetooth = device.iphone() && !safe && BluetoothLink.supported(c);
+        boolean regularPhone = device == Device.PHONE && bluetooth && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
         CarPlay.configure(c, regularPhone && carPlay == BootStats.CarPlayMode.DISPLAY);
         if (bluetooth) {
             cmd.add("--bluetooth-socket");
@@ -220,8 +220,8 @@ final class Kernel {
         // Read once so a change during startup takes effect on the next boot.
         File root = new File(home, "root");
         android.content.SharedPreferences panelPrefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
-        boolean camera = (device != Device.PHONE && device != Device.DUO) || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true);
-        boolean sileoSetting = !safe && device == Device.PHONE
+        boolean camera = !device.iphone() || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true);
+        boolean sileoSetting = !safe && device.iphone()
                 && panelPrefs.getBoolean(SileoBootstrap.ENABLED + device.model, false);
         PhoneDisplay display = null, lighter = null;
         String macPanelSpec = null;
@@ -301,6 +301,16 @@ final class Kernel {
             return State.FAILED;
         }
         cmd.addAll(gpu);
+        if (device == Device.DUO && android.os.Build.VERSION.SDK_INT >= 33) {
+            android.os.PowerManager power = c.getSystemService(android.os.PowerManager.class);
+            if (power != null && DuoRecovery.interactiveBoot(safe, cpuDisplay, customArgs, !program.isEmpty(),
+                    Gpu.RefreshMode.current(c) == Gpu.RefreshMode.AUTO, power.isPowerSaveMode(),
+                    power.getCurrentThermalStatus(), android.os.Build.VERSION.SDK_INT)) {
+                cmd.add("--home-cores");
+                cmd.add("--adaptive-phase");
+                Log.i(TAG, "Duo GPU boot: touch placement and adaptive phase enabled");
+            }
+        }
         if (device == Device.PHONE) {
             // The picture drawn on the CPU is the lighter one (Gpu.start gave a host for the
             // wallpapers the same). Use the resolved scale, including Battery Saver and
@@ -323,25 +333,6 @@ final class Kernel {
                 cmd.add("--dynamic-island");
                 cmd.add(islandMode);
             }
-        } else if (device == Device.DUO && !PhoneDisplay.overrides(extra)) {
-            // Choose native inner (1878x2670@3) or outer (1398x2034@3) panel based on current host screen.
-            int bw = 0, bh = 0;
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                android.view.WindowManager wm = c.getSystemService(android.view.WindowManager.class);
-                if (wm != null) {
-                    android.graphics.Rect bounds = wm.getCurrentWindowMetrics().getBounds();
-                    bw = bounds.width();
-                    bh = bounds.height();
-                }
-            } else {
-                android.util.DisplayMetrics dm = c.getResources().getDisplayMetrics();
-                bw = dm.widthPixels;
-                bh = dm.heightPixels;
-            }
-            boolean folded = Math.max(bw, bh) > 0
-                    && (float) Math.min(bw, bh) / Math.max(bw, bh) < 0.70f;
-            cmd.add("--phone-display");
-            cmd.add(folded ? "1398x2034@3" : "1878x2670@3");
         }
         if (cpuDisplay) {
             // Drawn on the CPU there are no GPU options, --refresh included: at most ikernel's
@@ -731,15 +722,16 @@ final class Kernel {
 
     /** Finish a requested restart even if its activity goes away while the guest stops. */
     static synchronized void restartPhone(Context c) {
-        if (Device.current(c) != Device.PHONE || !hasFirmware(c)) return;
-        switchTo(c, Device.PHONE);
+        Device d = Device.current(c);
+        if (!d.iphone() || !hasFirmware(c)) return;
+        switchTo(c, d);
         boot(c);
     }
 
     /** Accept a delayed package reboot only while its original guest boot still owns it. */
     static synchronized boolean restartPhoneIfCurrent(Context c, int expectedGeneration) {
         synchronized (bootLock) {
-            if (generation != expectedGeneration || Device.current(c) != Device.PHONE
+            if (generation != expectedGeneration || !Device.current(c).iphone()
                     || !hasFirmware(c)) return false;
             ++generation;  // claim the request before an end watcher can advance this boot
         }
@@ -750,7 +742,7 @@ final class Kernel {
     /** Recheck the confirmed boot under the switch lock. The Home signal can beat its observer. */
     static synchronized boolean restartWaitingPhone(Context c, BootStats expected) {
         if (expected == null || expected != stats || process == null || process != expected.child
-                || Device.current(c) != Device.PHONE || !hasFirmware(c)) return false;
+                || !Device.current(c).iphone() || !hasFirmware(c)) return false;
         String report = BootDiagnostics.summary(c, expected);
         if (expected.waiting(android.os.SystemClock.elapsedRealtime()) == null || HomeReady.isSince(c, 0))
             return false;

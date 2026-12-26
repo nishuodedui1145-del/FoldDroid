@@ -102,6 +102,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private final boolean homeView;
     private final boolean watch;
     private final boolean mac;
+    private final boolean duo;  // an iPhone Duo's (DuoDisplay)
+    private boolean duoFixedLandscape;
+    private int[] duoPanel;     // guarded by lock: the Duo's panel the screen in use shows (DuoDisplay.shown)
+    private long otherPanelSince;  // guarded by lock: since when the other panel's pictures alone come; 0: not
+    private Bitmap otherFrame;     // guarded by lock: the other panel's last picture, kept through the grace
+    private static final long OTHER_PANEL_GRACE_MS = 1500;
     /** What the pen means here: an Apple Pencil on an iPad, a mouse on an iPhone or a Mac (PenState). */
     private final PenState pen;
     /** pen.mouse() and pen.pencil(), read on every sample. */
@@ -189,6 +195,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private static final long QUIET_MS = 300, MOVING_MS = 1500, NO_FRAMES_MS = 3000;
 
     private final Object lock = new Object();
+    private static final int FRAME_RING = 4;
+    private final Bitmap[] frameRing = new Bitmap[FRAME_RING];  // guarded by lock
+    private int frameRingNext;                                  // guarded by lock
+    static final java.util.concurrent.atomic.AtomicLong bitmapDraws = new java.util.concurrent.atomic.AtomicLong();
     private Bitmap frame;              // guarded by lock
     private final Matrix frameMatrix = new Matrix();
     private boolean portraitLocked;   // UI thread
@@ -392,6 +402,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 ? new TvRemote(slop, TvRemote.SURFACE_DP * getResources().getDisplayMetrics().density) : null;
         menuBar = mac ? new MacMenuBar(device.home(context), slop, this::sendDirect) : null;
         touchMouse = mac ? new MacTouchMouse(slop, this::sendContacts) : null;
+        duo = device == Device.DUO;
+        duoFixedLandscape = duo && DuoDisplay.lockLandscape(context);
         phoneDisplayPrefs = device == Device.PHONE
                 ? context.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE) : null;
         macTouchPrefs = mac ? context.getSharedPreferences("panel", Context.MODE_PRIVATE) : null;
@@ -401,6 +413,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             naturalScroll = MacDesktop.effectiveNaturalScroll(MacDesktopPrefs.load(context));
             int[] geom = Device.macPanelGeometry(context);
             defaultAspect = (float) geom[0] / geom[1];
+        } else if (duo) {
+            int[] panel = DuoDisplay.shown(context);
+            defaultAspect = (float) panel[0] / panel[1];
         } else {
             defaultAspect = device.aspect;
         }
@@ -494,7 +509,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * appears (orientationResync), which a lock must not come before. Any thread.
      */
     boolean orientationSettled() {
-        synchronized (lock) { return quarterTurns == 0 || (orientationSynced && !orientationResyncPosted); }
+        synchronized (lock) { return toldTurns == 0 || (orientationSynced && !orientationResyncPosted); }
     }
 
     /** Told (on the main thread) each time the panel has re-sent its orientation to SpringBoard. */
@@ -613,6 +628,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         portraitLocked = locked;
         syncRotation();
     }
+
+    void setDuoFixedLandscape(boolean enabled) {
+        if (duoFixedLandscape == enabled) return;
+        duoFixedLandscape = enabled;
+        syncRotation();
+    }
+
+    private int toldTurns;    // guarded by lock: the device's, which iOS is told (PanelLink)
 
     private int displayQuarterTurns(int width, int height) {
         int q = 0;
@@ -819,10 +842,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         draw();
         if (more) postOnAnimation(settle);
+        else if (duo && getContext() instanceof MainActivity)
+            ((MainActivity) getContext()).duoSurfaceSettled(this);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        duoRecovery.reset();
         endFling();
         if (ticking) {
             ticking = false;
@@ -916,7 +942,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** The panel's rectangle, centered in the view. */
     private void layoutScreen(int width, int height) {
-        int q = displayQuarterTurns(width, height);
+        int screenTurns = displayQuarterTurns(width, height);
+        // An iPhone Duo's inner panel on an unfolded screen held its own way up like a book (a MIX
+        // Fold 4's) is shown a quarter turn from the screen's (DuoTurns). When locked upright
+        // (`portraitLocked`), the inner panel lies at picture turn 3 (deviceTurns == 0).
+        int q = duo ? DuoDisplay.pictureTurns(getContext(), screenTurns, portraitLocked) : screenTurns;
+        int deviceTurns = duo ? DuoDisplay.deviceTurns(getContext(), q) : q;
         float aspect = defaultAspect;
         int panelWidth = 0, panelHeight = 0;
         long hostSize = 0;  // the host's, where the layout is made for it
@@ -962,9 +993,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             w = frameWidth;
             h = frameHeight;
         } else if (!watch && !mac && zoomButton == null
-                && (Math.abs(width / displayAspect - height) <= width / 320f
+                && (Math.abs(width / displayAspect - height) <= width / (duo ? 80f : 320f)
                     || (aboveNavigationBar && PhoneDisplay.navigationSeam(width, height, w)))) {
-            // A guest height rounded to an even point can leave a hairline at either edge.
+            // A guest height rounded to an even point can leave a hairline at either edge. An
+            // iPhone Duo's panels keep their own sizes, within a percent of the foldable's
+            // screens' shapes: they fill them too.
             w = width;
             h = height;
         }
@@ -972,6 +1005,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         float left = (width - w) / 2, top = (height - h) / 2;
         int l, t, r, b;
         PanelLink target;
+        int[] panel = duo ? DuoDisplay.shown(getContext()) : null;
         synchronized (lock) {
             if (zoom > 1f) {
                 // Larger, about the point the fingers left in the middle; never further than
@@ -996,7 +1030,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 b = Math.min(height, b);
             }
             // Readers must see the transform and its fitted rectangle together.
+            if (panel != duoPanel) otherPanelSince = 0;
+            duoPanel = panel;
             quarterTurns = q;
+            toldTurns = deviceTurns;
             target = link;
             screen.set(l, t, r, b);
             layoutWidth = width;
@@ -1243,6 +1280,29 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 LockScreen.SIDE_BUTTON_RETRY_MS + 100);
     }
 
+    /** Clears the CPU fallback bitmap and its rotation ring. Guarded by lock. */
+    private void clearFramesLocked() {
+        frame = null;
+        java.util.Arrays.fill(frameRing, null);
+        frameRingNext = 0;
+    }
+
+    /** Layer opacity at `now`: hides stale frames from the other Duo panel during a fold/unfold grace window. Guarded by lock. */
+    private float layerAlpha(long now) {
+        float alpha = shown(now);
+        if (duo && alpha > 0f) {
+            long hostSize = DisplayLink.frameSize();
+            int fw = (int) (hostSize >>> 32), fh = (int) hostSize;
+            if (fw > 0 && fh > 0 && !ofThisScreen(fw, fh)) {
+                removeCallbacks(redrawAfterGrace);
+                postDelayed(redrawAfterGrace,
+                        Math.max(1, otherPanelSince + OTHER_PANEL_GRACE_MS - android.os.SystemClock.uptimeMillis()));
+                return 0f;
+            }
+        }
+        return alpha;
+    }
+
     /** Where the GPU's own pictures go, when the host sends those (DisplayLink), and how much they show. */
     private void placeLayer() {
         int l, t, w, h, q;
@@ -1261,7 +1321,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             w = Math.round(screen.right * sx) - l;
             h = Math.round(screen.bottom * sy) - t;
             q = quarterTurns;
-            alpha = shown(SystemClock.uptimeMillis());
+            alpha = layerAlpha(SystemClock.uptimeMillis());
         }
         // A failure keeps the layer hidden here too: a relayout or a power update must not
         // bring it back over the reason.
@@ -1280,7 +1340,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             synchronized (lock) {
                 target = externalHolder != null ? externalHolder : (surfaceReady ? getHolder() : null);
                 if (target == null) return;
-                if (layerOnScreen) frame = null;
+                if (layerOnScreen) clearFramesLocked();
                 showTrackpad = externalHolder != null && surfaceReady;
                 byFrame = frame == null;  // the link's pictures, not the GPU's, are the panel here
             }
@@ -1300,7 +1360,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 shown = iosShown(now);
                 boolean empty = !failed && frame == null && splashStart == 0;
                 needCanvas = !empty || !surfaceCleared;
-                alpha = shown(now);
+                alpha = layerAlpha(now);
                 if (!failed && alpha > 0f && !orientationSynced) {
                     orientationSynced = true;
                     orientationResyncPosted = true;
@@ -1337,7 +1397,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                                 // The frames the link brings are under the animation, which fades off them;
                                 // the GPU's layer is over it and fades in instead (placeLayer), the animation
                                 // whole under it.
-                                if (frame != null && panelOn && shown > 0) {
+                                if (frame != null && panelOn && shown > 0 && shownHereOrLater(frame)) {
+                                    bitmapDraws.incrementAndGet();
                                     if (quarterTurns == 0) {
                                         c.drawBitmap(frame, null, screen, bitmapPaint);
                                     } else {
@@ -1662,7 +1723,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         synchronized (lock) {
             if (link != null) link.releaseFrameBuffer();
             hadFrame = frame != null;
-            frame = null;
+            clearFramesLocked();
         }
         if (hadFrame) draw();
         // A Mac's or a TV's first frame says that its system is up (up()), and may come once
@@ -1787,10 +1848,63 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         boolean hadFrame;
         synchronized (lock) {
             hadFrame = frame != null;
-            frame = null;
+            clearFramesLocked();
             ++linkFrames;
         }
         if (hadFrame) draw();
+        return true;
+    }
+
+    /**
+     * Whether the frame the view has is one to show on this screen now (guarded by lock). Where it
+     * is the other panel's (an iPhone Duo folded or opened under a picture that stands still, which
+     * the link does not send again), the view draws again as the grace ends, and shows it then.
+     */
+    private boolean shownHereOrLater(Bitmap f) {
+        if (ofThisScreen(f.getWidth(), f.getHeight())) return true;
+        removeCallbacks(redrawAfterGrace);
+        postDelayed(redrawAfterGrace,
+                Math.max(1, otherPanelSince + OTHER_PANEL_GRACE_MS - android.os.SystemClock.uptimeMillis()));
+        return false;
+    }
+
+    private final Runnable redrawAfterGrace = this::draw;
+
+    /**
+     * Whether a picture of the size is one to show on this screen (guarded by lock). An iPhone
+     * Duo's are its two panels': as the foldable moves to the other screen, the link brings the
+     * other panel's pictures until iOS has moved too, and the last of them is no picture for this
+     * screen, so it stays black until this one's comes. Where only the other's come for longer,
+     * iOS stays on that panel (a SpringBoard starting again): they are shown.
+     */
+    private boolean ofThisScreen(int width, int height) {
+        int[] p = duoPanel;
+        if (p == null || (p[0] == width && p[1] == height)) {
+            otherPanelSince = 0;
+            return true;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (otherPanelSince == 0) otherPanelSince = now;
+        return now - otherPanelSince >= OTHER_PANEL_GRACE_MS;
+    }
+
+    /**
+     * An iPhone Duo's picture of the other panel than this screen's (ofThisScreen; guarded by
+     * lock, under drawLock): kept aside, to be shown as the grace ends where no picture of this
+     * screen's panel came meanwhile, as the link sends a picture that stands still only once.
+     * False for a picture to show now.
+     */
+    private boolean keptAside(int width, int height, ByteBuffer pixels) {
+        if (ofThisScreen(width, height)) {
+            otherFrame = null;
+            return false;
+        }
+        if (otherFrame == null || otherFrame.getWidth() != width || otherFrame.getHeight() != height)
+            otherFrame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        otherFrame.copyPixelsFromBuffer(pixels);
+        removeCallbacks(showOtherFrame);
+        postDelayed(showOtherFrame,
+                Math.max(0, otherPanelSince + OTHER_PANEL_GRACE_MS - android.os.SystemClock.uptimeMillis()));
         return true;
     }
 
@@ -1798,15 +1912,24 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     public boolean onFrame(int width, int height, ByteBuffer pixels) {
         if (skipLinkFrame()) return false;
         boolean resized = false;
-        // Keep a bitmap immutable until the canvas that references it is posted.
+        // Keep submitted bitmaps immutable while RenderThread finishes drawing previous frames.
         synchronized (drawLock) {
             if (skipLinkFrame()) return false; // GPU may have taken over while waiting
             synchronized (lock) {
-                if (frame == null || frame.getWidth() != width || frame.getHeight() != height) {
-                    frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                    resized = true;
+                if (keptAside(width, height, pixels)) return false;
+                resized = frame == null || frame.getWidth() != width || frame.getHeight() != height;
+                if (resized) {
+                    java.util.Arrays.fill(frameRing, null);
+                    frameRingNext = 0;
                 }
-                frame.copyPixelsFromBuffer(pixels);
+                Bitmap next = frameRing[frameRingNext];
+                if (next == null || next.getWidth() != width || next.getHeight() != height) {
+                    next = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                    frameRing[frameRingNext] = next;
+                }
+                next.copyPixelsFromBuffer(pixels);
+                frameRingNext = (frameRingNext + 1) % FRAME_RING;
+                frame = next;
                 ++linkFrames;
             }
         }
@@ -1820,6 +1943,46 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         draw();
         return true;
+    }
+
+    /** The other panel's kept picture, once the grace is over and none of this one's came. */
+    private final Runnable showOtherFrame = () -> {
+        boolean resized;
+        long again = -1;
+        synchronized (drawLock) {  // as onFrame: the frame changes between drawings only
+            synchronized (lock) {
+                Bitmap b = otherFrame;
+                if (b == null) return;
+                if (!ofThisScreen(b.getWidth(), b.getHeight())) {
+                    again = Math.max(1,
+                            otherPanelSince + OTHER_PANEL_GRACE_MS - android.os.SystemClock.uptimeMillis());
+                    resized = false;
+                } else {
+                    otherFrame = null;
+                    resized = frame == null || frame.getWidth() != b.getWidth()
+                            || frame.getHeight() != b.getHeight();
+                    frame = b;
+                    ++linkFrames;
+                }
+            }
+        }
+        if (again > 0) {
+            postDelayed(this.showOtherFrame, again);
+            return;
+        }
+        frameShown(resized);
+    };
+
+    private void frameShown(boolean resized) {
+        if (resized) {
+            int lw, lh;
+            synchronized (lock) {
+                lw = externalHolder != null && externalWidth > 0 ? externalWidth : getWidth();
+                lh = externalHolder != null && externalHeight > 0 ? externalHeight : getHeight();
+            }
+            if (lw > 0 && lh > 0) layoutScreen(lw, lh);
+        }
+        draw();
     }
 
     private void syncCursorLayer() {
@@ -1971,14 +2134,53 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         applyRate(effectiveHz(saver));
     }
 
+    // The parent SurfaceView can outlive the GPU child across an inner/outer screen
+    // switch. Renew its seamless vote even if Android kept the same display ID.
+    int localDuoRate() {
+        if (!duo || saverOn || !isShown()) return 0;
+        synchronized (lock) {
+            return surfaceReady && externalHolder == null ? requestedHz : 0;
+        }
+    }
+
+    // Mode IDs are resolution-specific. A parent Surface vote alone leaves
+    // the outer screen's window mode selected on a surviving inner Surface.
+    void renewDuoMode() {
+        int hz = localDuoRate();
+        if (hz > 0) applyRate(hz);
+    }
+
+    void voteSurfaceRate(int hz) {
+        if (!duo || Build.VERSION.SDK_INT < 31 || hz <= 0) return;
+        synchronized (lock) {
+            if (!surfaceReady || externalHolder != null) return;
+        }
+        android.view.Surface surface = getHolder().getSurface();
+        if (surface == null || !surface.isValid()) return;
+        try {
+            surface.setFrameRate(hz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    android.view.Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+        } catch (IllegalArgumentException | IllegalStateException ignored) {
+            // The holder may have been replaced during a fold.
+        }
+    }
+
     /** Asks for `hz`: the layer's rate at once, the window's mode on the main thread. */
     private void applyRate(int hz) {
         if (hz <= 0) return;
-        DisplayLink.frameRate(this, hz);
+        DisplayLink.frameRate(this, hz, requestedHz > 0 ? requestedHz : hz);
         post(() -> {
+            if (duo) {
+                if (hz != effectiveHz(saverOn)) return;
+                voteSurfaceRate(hz);
+            }
+            // On Android 15+, align ViewRootImpl's frame-rate vote with the GPU layer using an
+            // explicit numeric Hz rather than CATEGORY_HIGH (which OEM selectors can map to 90 Hz).
+            if (Build.VERSION.SDK_INT >= 35) setRequestedFrameRate((float) hz);
             Display display = getDisplay();
             if (display == null || !(getContext() instanceof Activity)) return;
             Display.Mode now = display.getMode(), best = null;
+            if (now == null) return;
             for (Display.Mode m : display.getSupportedModes()) {
                 if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight())
                     continue;
@@ -1993,6 +2195,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             WindowManager.LayoutParams attrs = window.getAttributes();
             float rate = best.getRefreshRate();
             if (attrs.preferredDisplayModeId == best.getModeId() && attrs.preferredRefreshRate == rate) return;
+            if (duo) android.util.Log.i("iDroidDisplay", "Duo mode " + attrs.preferredDisplayModeId
+                    + " -> " + best.getModeId() + " size=" + best.getPhysicalWidth() + "x"
+                    + best.getPhysicalHeight() + " rate=" + rate);
             attrs.preferredDisplayModeId = best.getModeId();
             attrs.preferredRefreshRate = rate;
             window.setAttributes(attrs);
@@ -2114,6 +2319,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void inputConnection(PanelLink source, int connection) {
         if (link != source) return;
         if (connection != 0 && !source.beginInput(connection)) return;
+        duoRecovery.reset();
         mouseHasLast = false;
         mouseButtons = 0;
         // A press that began on the splash stays suppressed when the connection opens.
@@ -2214,6 +2420,24 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
+    /** Horizontal counterpart to {@link #atRim(float)} for a fixed-landscape Duo window where iOS sits upright sideways. */
+    private float atRimX(float px) {
+        if (mac) return px;
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        float dpi = m.xdpi >= 100 && m.xdpi <= 1000 ? m.xdpi : m.densityDpi;  // some report no xdpi
+        float band = RIM_MM / 25.4f * dpi;
+        synchronized (lock) {
+            if (nativeSizeLayout) {
+                return PhoneDisplay.snapToHostRim(px, getWidth(), screen.left, screen.right, band);
+            }
+            boolean rightRim = zoomButton == null || screen.right >= getWidth() - band;
+            boolean leftRim = zoomButton == null || screen.left <= band;
+            if (rightRim && px >= screen.right - band) return screen.right;
+            if (leftRim && px <= screen.left + band) return screen.left;
+            return px;
+        }
+    }
+
     /** Maps each sample directly into this finger's portrait panel coordinates. */
     private void send(long nanos, int finger, int phase, float px, float py) {
         float u, v;
@@ -2240,7 +2464,25 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case 3:  slots.fingerX[finger] = v;      slots.fingerY[finger] = 1f - u; break;
             default: slots.fingerX[finger] = u;      slots.fingerY[finger] = v;      break;
         }
+        if (duo && phase == PanelLink.DOWN && finger == 0) checkDuoProgress();
         link.touch(nanos, finger, phase, slots.fingerX[finger], slots.fingerY[finger], touchMode != MacTouchMode.TOUCHSCREEN);
+    }
+
+    private final DuoRecovery duoRecovery = new DuoRecovery();
+
+    private void checkDuoProgress() {
+        final long frames;
+        synchronized (lock) {
+            if (!connected || !surfaceReady || !panelOn || externalHolder != null || !hasWindowFocus()) {
+                duoRecovery.reset();
+                return;
+            }
+            frames = DisplayLink.frames() + linkFrames;
+        }
+        if (!duoRecovery.stalled(SystemClock.uptimeMillis(), frames)) return;
+        android.util.Log.w("iDroidDisplay", "Duo stalled frames=" + frames + " ms=" + System.nanoTime()/1000000
+                + (DisplayLink.LOADED ? DisplayLink.frameSummary() : ""));
+        link.resyncDuoInput();
     }
 
     // ---- Android's back ----
@@ -2998,8 +3240,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     sendStylusSample(timeOf(e), PanelLink.STYLUS_DOWN, true, true, e, i, -1);
                 } else {
                     int f = slots.fingerOf(e.getPointerId(i), true);
-                    if (f >= 0) rim.begin(f, timeOf(e), e.getX(i), e.getY(i), atRim(e.getY(i)),
-                            ViewConfiguration.get(getContext()).getScaledTouchSlop(), slots.alone(f));
+                    if (f >= 0) {
+                        float sx = e.getX(i), sy = e.getY(i);
+                        rim.begin(f, timeOf(e), sx, sy, duoFixedLandscape ? atRimX(sx) : sx, atRim(sy),
+                                ViewConfiguration.get(getContext()).getScaledTouchSlop(), slots.alone(f));
+                    }
                 }
                 break;
             }

@@ -1,7 +1,8 @@
 # Builds FoldDroid (fork of tiann/iDroid) on a standard GitHub-hosted ubuntu-24.04 runner.
-# Because this fork does not modify guest/ or gpu/, unmodified iOS guest and GPU prebuilts
-# are staged from tiann/iDroid's matching beta release APK, while ikernel, fwprep, app/jni,
-# and the FoldDroid Android app/resources are compiled fresh from source.
+# Because this fork does not modify guest/ or libreims_vgpu.so, unmodified iOS guest and GPU
+# library prebuilts are staged from tiann/iDroid's matching beta release APK, while ikernel,
+# fwprep, gpu-host (for Duo DisplayOut::resize), app/jni, and the FoldDroid Android app/resources
+# are compiled fresh from source.
 name: APK
 
 on:
@@ -170,6 +171,17 @@ jobs:
 
           rm -rf /tmp/upstream /tmp/upstream-beta.apk
 
+      - name: gpu-host (with Duo DisplayOut::resize)
+        run: |
+          set -euo pipefail
+          scripts/gpu-sources.sh reims-vgpu
+          mkdir -p build/gpu/dist/lib build/gpu/dist/bin build/gpu/dist/include
+          cp build/gpu/host/lib/libreims_vgpu.so build/gpu/dist/lib/libreims_vgpu.so
+          cp build/gpu/host/bin/reims-vgpu-compile build/gpu/dist/bin/reims-vgpu-compile
+          cp build/gpu/host/LICENSES.txt build/gpu/dist/LICENSES.txt
+          cp work/src/reims-vgpu/crates/reims-vgpu-c/include/reims_vgpu.h build/gpu/dist/include/reims_vgpu.h
+          scripts/build-gpu.sh host
+
       - name: ikernel
         run: scripts/build.sh
 
@@ -220,19 +232,20 @@ jobs:
         run: |
           CP="build/apk/classes:$ANDROID_HOME/platforms/android-36/android.jar"
           mkdir -p build/hid-tests
-          for test in GamepadAudio GamepadInput GamepadPairing GamepadRumble GamepadTouch KeyboardUsage MouseState; do
+          for test in GamepadAudio GamepadInput GamepadPairing GamepadRumble GamepadTouch KeyboardUsage MouseState MotionAxes; do
             javac --release 8 -Xlint:-options -cp "$CP" -d build/hid-tests "tests/host/${test}Test.java"
             java -cp "build/hid-tests:$CP" "dev.folddroid.panel.${test}Test"
           done
 
-      - name: GPU driver selection and guest failure diagnostics
+      - name: GPU driver selection, Duo foldable, and guest failure diagnostics
         run: |
           CP="build/apk/classes:$ANDROID_HOME/platforms/android-37.0/android.jar"
           mkdir -p build/panel-tests
-          for test in GpuDriver ExitArchive; do
+          for test in GpuDriver ExitArchive DuoTurns RimTouch; do
             javac --release 8 -Xlint:-options -cp "$CP" -d build/panel-tests "tests/android/${test}Test.java"
             java -cp "build/panel-tests:$CP" "dev.folddroid.panel.${test}Test"
           done
+          python3 tests/host/test_duo_recovery.py
 
       - name: TV remote
         run: |
