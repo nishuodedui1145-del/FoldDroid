@@ -162,8 +162,11 @@ struct Out{
  void note_presented(uint32_t swap,uint64_t target){assert(swap==17 && target==123456);++shows;}
 };
 int64_t display_clamp_period_ns(int64_t a,uint64_t){return a;}
+bool g_frame_hint=false;
+struct FrameHintStub{void notify_resume(){}};
 struct RgfxPresentSurfaceWait;
 struct Host{
+ FrameHintStub frame_hint_;
  Out out;
  Out* display_out_=&out;
  std::mutex present_lock_;
