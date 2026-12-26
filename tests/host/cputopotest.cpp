@@ -200,6 +200,24 @@ int main() {
     check(!home_cores::remaining(0, UINT32_MAX) && !home_cores::remaining(4, 5) &&
               !home_cores::remaining(5, 5) && home_cores::remaining(5, UINT32_MAX) == 6,
           "Home placement deadline handles cancellation, expiration and wrap");
+    home_cores::Swipe swipe{};
+    auto lift = [&](float x, uint64_t delay, unsigned phase = 2) {
+      swipe.window(0, .5f, .5f, 1);
+      swipe.window(1, x, .5f, 100);
+      return swipe.window(phase, x, .5f, 100 + delay);
+    };
+    check(lift(.7f, 40000000) == 240 && lift(.51f, 1) == 80 && lift(.7f, 40000001) == 80 &&
+              lift(.7f, 1, 3) == 80 && swipe.window(2, .7f, .5f, 103) == 80 &&
+              home_cores::remaining(239, UINT32_MAX) == 240 && !home_cores::remaining(242, 1),
+          "only a recent substantial swipe gets the bounded post-lift window");
+    check(home_cores::renew_drag(1, 0) && home_cores::renew_drag(1, 40) &&
+              !home_cores::renew_drag(1, 41) && !home_cores::renew_drag(3, 0),
+          "renew a drag only in the second half of the window or after expiry");
+    check(home_cores::touch_starts(0) && !home_cores::touch_cancels(0) &&
+              !home_cores::touch_starts(1) && !home_cores::touch_cancels(1) &&
+              home_cores::touch_starts(2) && !home_cores::touch_cancels(2) &&
+              !home_cores::touch_starts(3) && home_cores::touch_cancels(3),
+          "Home placement starts on down/lift and cancels on cancel");
     check(cpu_topo::qos_max_parallelism(het, 0, 0x3) == 2,
           "het 2P+6E realtime returns p_cpus");
     check(cpu_topo::qos_max_parallelism(het, 0, 0x2) == 2,

@@ -364,6 +364,7 @@ int main(int argc, char** argv) {
   cpu_topo::init();
   shm::init();
   path::init_root_cache_gen(shm::make<std::atomic<uint32_t>>());
+  home_cores::continuous_drag = home_placement && !strcmp(identity::get().machine, "iPhone19,4");
   if (home_placement && cpu_topo::info().heterogeneous && cpu_topo::info().p_cpus >= 2)
     home_cores::until = shm::make<std::atomic<uint32_t>>();
   sandbox::init();
