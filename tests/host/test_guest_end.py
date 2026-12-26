@@ -59,6 +59,7 @@ STUBS = {
         class WifiLink { static void stop() {} }
         class NativeStopwatch { static void stop() {} }
         class ExitReport { static void finish() {} }
+        class Gpu { static void stopWatchdog() {} }
         class TorchLink { static void turnOff() {} }
         class HomeReady { static volatile boolean marker; static boolean isSince(Context c, long ms) { return marker; } }
         enum Device { PHONE, WATCH; static Device now = PHONE; static Device current(Context c) { return now; } }""",

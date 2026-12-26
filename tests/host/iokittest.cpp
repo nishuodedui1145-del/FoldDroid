@@ -230,6 +230,7 @@ int shown(int*, Shown* out, int max, uint32_t, unsigned) {
   return n;
 }
 bool frame_thread(bool, bool) { return false; }
+bool set_display_mode(uint32_t, uint32_t) { return false; }
 }  // namespace gpu
 
 static int g_changed_calls = 0;
