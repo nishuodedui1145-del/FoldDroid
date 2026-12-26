@@ -2471,6 +2471,39 @@ int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr) {
   return 0;
 }
 
+int guest_pthread_kill(uint32_t port, int dsig) {
+  if (static_cast<uint32_t>(dsig) >= 32) return d::EINVAL_;
+  struct Ctx {
+    int dsig;
+    int lsig;
+    bool deliverable;
+    bool kill_proc;
+  } ctx{dsig, proc::darwin_signal_to_linux(dsig), dsig > 0 && is_deliverable_darwin_sig(dsig),
+        dsig == 9 /*SIGKILL*/};
+  const bool live = thread_with_port(
+      port,
+      [](ThreadHost* th, void* p) {
+        auto* c = static_cast<Ctx*>(p);
+        if (c->dsig == 0 || c->kill_proc) return;
+        if (c->deliverable && c->lsig > 0 && th->host_tid > 0) {
+          syscall(SYS_tgkill, getpid(), th->host_tid, c->lsig);
+          return;
+        }
+        const uint32_t bit = 1u << (c->dsig - 1);
+        __atomic_fetch_or(&th->pending_sigs, bit, __ATOMIC_RELEASE);
+        if (auto* word = __atomic_load_n(&th->location_wait, __ATOMIC_ACQUIRE)) {
+          const int saved = errno;
+          word->fetch_add(1, std::memory_order_release);
+          syscall(SYS_futex, word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+          errno = saved;
+        }
+      },
+      &ctx);
+  if (!live) return d::ESRCH_;
+  if (ctx.kill_proc) syscall(SYS_kill, getpid(), SIGKILL);
+  return 0;
+}
+
 int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
   DarwinSigAltStack nss{};
   if (nss_addr && !trap::copy_in(&nss, nss_addr, sizeof nss)) return d::EFAULT_;
