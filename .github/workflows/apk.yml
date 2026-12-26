@@ -1,7 +1,8 @@
 # Builds FoldDroid (fork of tiann/iDroid) on a standard GitHub-hosted ubuntu-24.04 runner.
-# Because this fork does not modify guest/ or libreims_vgpu.so, unmodified iOS guest and GPU
-# library prebuilts are staged from tiann/iDroid's matching beta release APK, while ikernel,
-# fwprep, gpu-host (for Duo DisplayOut::resize), app/jni, and the FoldDroid Android app/resources
+# Because this fork does not modify guest/ or Mesa drivers, unmodified iOS guest and driver
+# prebuilts are staged from tiann/iDroid's matching beta release APK, while ikernel, fwprep,
+# libreims_vgpu.so (with AIR program-scope resource support for iPhone Duo's V68 wallpaper),
+# gpu-host (with Duo DisplayOut::resize), app/jni, and the FoldDroid Android app/resources
 # are compiled fresh from source.
 name: APK
 
@@ -63,18 +64,8 @@ jobs:
           echo "=== Upstream beta APK assets ==="
           find /tmp/upstream/assets /tmp/upstream/lib/arm64-v8a -maxdepth 3 -type f | sort
 
-          # GPU host binaries & libraries
+          # Prepare GPU driver/host directories (libreims_vgpu.so, reims-vgpu-compile & gpu-host are built from source below)
           mkdir -p build/gpu/host/bin build/gpu/host/lib build/gpu/driver
-          cp /tmp/upstream/lib/arm64-v8a/libgpuhost.so build/gpu/host/bin/gpu-host
-          chmod +x build/gpu/host/bin/gpu-host
-          cp /tmp/upstream/lib/arm64-v8a/libreims_vgpu.so build/gpu/host/lib/libreims_vgpu.so
-          cp /tmp/upstream/lib/arm64-v8a/libreims_vgpu_compile.so build/gpu/host/bin/reims-vgpu-compile
-          chmod +x build/gpu/host/bin/reims-vgpu-compile
-          if [ -f /tmp/upstream/assets/NOTICES.txt ]; then
-            cp /tmp/upstream/assets/NOTICES.txt build/gpu/host/LICENSES.txt
-          else
-            touch build/gpu/host/LICENSES.txt
-          fi
 
           # Bundled Vulkan shim & Mesa drivers
           for so in libidroid_vulkan.so libvulkan_freedreno.so libvulkan_panfrost.so \
@@ -171,16 +162,74 @@ jobs:
 
           rm -rf /tmp/upstream /tmp/upstream-beta.apk
 
-      - name: gpu-host (with Duo DisplayOut::resize)
+      - uses: actions/cache/restore@v6
+        id: gpu-dist
+        with:
+          path: build/gpu/dist
+          key: gpu-dist-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
+
+      - uses: actions/cache/restore@v6
+        id: gpu
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            work/src/reims-vgpu
+            work/src/metal2vulkan
+          key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
+          restore-keys: gpu-linux-
+
+      - name: GPU sources
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          scripts/gpu-sources.sh reims-vgpu
-          mkdir -p build/gpu/dist/lib build/gpu/dist/bin build/gpu/dist/include
-          cp build/gpu/host/lib/libreims_vgpu.so build/gpu/dist/lib/libreims_vgpu.so
-          cp build/gpu/host/bin/reims-vgpu-compile build/gpu/dist/bin/reims-vgpu-compile
-          cp build/gpu/host/LICENSES.txt build/gpu/dist/LICENSES.txt
-          cp work/src/reims-vgpu/crates/reims-vgpu-c/include/reims_vgpu.h build/gpu/dist/include/reims_vgpu.h
-          scripts/build-gpu.sh host
+          IDX=work/src/reims-vgpu/.git/index
+          WAS=$(git -C work/src/reims-vgpu rev-parse -q --verify HEAD 2>/dev/null || true)
+          if [ -f "$IDX" ]; then touch -r "$IDX" "$RUNNER_TEMP/index-time"; fi
+          if scripts/gpu-sources.sh reims-vgpu metal2vulkan; then
+            if [ -f "$RUNNER_TEMP/index-time" ] && [ "$(git -C work/src/reims-vgpu rev-parse HEAD)" = "$WAS" ]; then
+              touch -r "$RUNNER_TEMP/index-time" "$IDX"
+            fi
+          else
+            for d in work/src/reims-vgpu work/src/metal2vulkan; do
+              [ -d "$d/.git" ] && git -C "$d" status --short | head -20 || true
+              [ -d "$d/.git" ] && git -C "$d" log --oneline -30 | cat || true
+            done
+            [ -d work/src/reims-vgpu ] && find work/src/reims-vgpu -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+            [ -d work/src/metal2vulkan ] && find work/src/metal2vulkan -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+            scripts/gpu-sources.sh reims-vgpu metal2vulkan
+          fi
+          cd work/src/reims-vgpu
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+
+      - name: GPU library (libreims_vgpu.so with Duo V68 wallpaper AIR fix)
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          scripts/build-gpu.sh lib
+          STRIP=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
+          "$STRIP" --strip-debug build/gpu/dist/lib/libreims_vgpu.so build/gpu/dist/bin/reims-vgpu-compile
+
+      - uses: actions/cache/save@v6
+        if: github.event_name != 'pull_request' && steps.gpu-dist.outputs.cache-hit != 'true'
+        with:
+          path: build/gpu/dist
+          key: ${{ steps.gpu-dist.outputs.cache-primary-key }}
+
+      - uses: actions/cache/save@v6
+        if: github.event_name != 'pull_request' && steps.gpu-dist.outputs.cache-hit != 'true' && steps.gpu.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            work/src/reims-vgpu
+            work/src/metal2vulkan
+          key: ${{ steps.gpu.outputs.cache-primary-key }}
+
+      - name: GPU host (with Duo DisplayOut::resize)
+        run: scripts/build-gpu.sh host
 
       - name: ikernel
         run: scripts/build.sh
