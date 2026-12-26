@@ -2531,6 +2531,7 @@ void test_async_post_report() {
   g = &fake;
   fake.threads = {10, 20};
   fake.self = 20;
+  fake.cap = fake.refuse_above = 1;
   fake.now = 1000000000;
   FrameHint hint(seam_say, test_seams(), &fake);
   hint.post_report(5000000, 8333333, true, false);
