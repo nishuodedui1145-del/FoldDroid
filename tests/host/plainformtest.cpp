@@ -78,7 +78,7 @@ void test_cases(const char* what, const Case (&cases)[N], Lacks lacks) {
       printf("  %s: %#010x -> %#010x, want %#010x\n", c.name, c.in, got, c.want);
       right = false;
     }
-    if (got && (!is_plain(got) || is_plain(c.in) || plain_form(got, lacks))) known = false;
+    if (got && (!is_plain(got, lacks) || is_plain(c.in, lacks) || plain_form(got, lacks))) known = false;
     if (plain_form(c.in, {})) none = false;
   }
   printf("%s:\n", what);
