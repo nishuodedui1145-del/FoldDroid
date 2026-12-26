@@ -134,6 +134,12 @@ bool spawned_as_app();
 // Whether this process was spawned as a foreground app (POSIX_SPAWN_PROC_TYPE_APP_DEFAULT, 0x100),
 // excluding background TAL launches (0x200). Used to limit cold-launch fast-core boost.
 bool spawned_as_foreground_app();
+// True for interactive system UI shells (SpringBoard, Carousel, PineBoard) whose main thread
+// drives animations and gesture handling at user-interactive QoS alongside apps.
+bool is_ui_shell(const char* path);
+// Whether the current process's main thread should start at user-interactive QoS (apps and
+// interactive UI shells).
+bool interactive_main_thread();
 // True once exec_image_impl has already registered the launching app's main thread with gpu-host.
 bool frame_thread_sent();
 trap::Sys execve(trap::Ctx& c, const uint64_t* a);
