@@ -36,10 +36,10 @@ final class DuoHinge implements SensorEventListener {
     /** SpringBoard's swap (swapDegreesForContinuousLiveStyle), and the angles told either side of it. */
     private static final float SWAP = 85f, OUTER_TO = SWAP - 1, INNER_FROM = SWAP + 1;
     /** Quantized (0/90/180-only) sensors: the closing start, flex rebound and after-switch settles. */
-    private static final long CLOSE_START_MS = 200L, REBOUND_MS = 220L;
-    private static final long SETTLE_CLOSE_MS = 300L, SETTLE_OPEN_MS = 340L;
-    private static final long FLEX_RECOVER_MS = 1800L, SETTLE_FALLBACK_MS = 260L;
-    private static final float CLOSE_START_TO = 124f;
+    private static final long CLOSE_START_MS = 180L, REBOUND_MS = 200L;
+    private static final long SETTLE_CLOSE_MS = 260L, SETTLE_OPEN_MS = 280L;
+    private static final long FLEX_RECOVER_MS = 1800L, SETTLE_FALLBACK_MS = 240L;
+    private static final float CLOSE_START_TO = 110f;
     /** Continuous logcat smoother: 120 Hz velocity-extrapolated low-pass filter constants. */
     private static final float SMOOTH_TAU_SEC = 0.022f;
     private static final float SMOOTH_MAX_LEAD_SEC = 0.045f;
@@ -62,6 +62,7 @@ final class DuoHinge implements SensorEventListener {
     private int continuousCount;
     // Where Android last moved to the unfolded screen opening, and to the folded one closing.
     private float opensAt = 85f, closesAt = 20f;
+    private float activeInnerAnchor = 20f, activeOuterAnchor = 85f;
     private int lastScreen = -1;  // the screen last seen in use: 1 the unfolded one, 0 the folded one
     // Smooth switch animation state for quantized (0/90/180-only) sensors.
     private boolean animating;
@@ -376,16 +377,25 @@ final class DuoHinge implements SensorEventListener {
         float d = degrees;
         if (d < 0) return inner ? 180f : 0f;
         if (lastScreen >= 0 && screen != lastScreen) {
-            if (screen == 1) opensAt = Math.max(10f, Math.min(170f, d));
-            else closesAt = Math.max(1f, Math.min(170f, d));
+            if (screen == 1) {
+                opensAt = Math.max(10f, Math.min(170f, d));
+                activeInnerAnchor = opensAt;
+            } else {
+                closesAt = Math.max(1f, Math.min(170f, d));
+                activeOuterAnchor = closesAt;
+            }
         }
         lastScreen = screen;
         if (inner) {
-            if (d <= closesAt) return INNER_FROM;
-            return Math.min(180f, Math.round(INNER_FROM + (d - closesAt) * (180f - INNER_FROM) / (180f - closesAt)));
+            if (d >= 175f) activeInnerAnchor = closesAt;
+            float anchor = Math.max(1f, Math.min(170f, activeInnerAnchor));
+            if (d <= anchor) return INNER_FROM;
+            return Math.min(180f, Math.round(INNER_FROM + (d - anchor) * (180f - INNER_FROM) / (180f - anchor)));
         }
-        if (d >= opensAt) return OUTER_TO;
-        return Math.round(d * OUTER_TO / opensAt);
+        if (d <= 5f) activeOuterAnchor = opensAt;
+        float anchor = Math.max(1f, Math.min(170f, activeOuterAnchor));
+        if (d >= anchor) return OUTER_TO;
+        return Math.round(d * OUTER_TO / anchor);
     }
 
     /** Quantized sensor angles drive the phases (a continuous sensor keeps its own path above). */

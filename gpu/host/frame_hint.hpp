@@ -110,6 +110,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -340,10 +341,29 @@ class FrameHint {
     async_cv_.notify_one();
   }
 
+  // Lock-free hot-path check on present(): skips mutex & Binder IPC during active 120 Hz
+  // frames and offloads idle-resume workload-increase notifications to the adpf-hint worker.
+  void post_notify_resume() {
+    if (!has_any_session_atomic_.load(std::memory_order_relaxed)) return;
+    const int64_t last = last_report_at_atomic_.load(std::memory_order_relaxed);
+    if (last < 0) return;
+    const int64_t now = seams_.now();
+    if (now - last <= kIdleGapNs) return;
+    std::lock_guard<std::mutex> hold(async_lock_);
+    if (async_stop_) return;
+    if (!async_thread_.joinable()) {
+      async_thread_ = std::thread([this] { async_loop(); });
+    }
+    async_resume_pending_ = true;
+    async_cv_.notify_one();
+  }
+
   // Waits until any pending or in-flight async report finishes (for tests / shutdown).
   void flush_async() {
     std::unique_lock<std::mutex> hold(async_lock_);
-    async_done_cv_.wait(hold, [&] { return !async_has_pending_ && !async_busy_; });
+    async_done_cv_.wait(hold, [&] {
+      return !async_has_pending_ && !async_resume_pending_ && !async_busy_;
+    });
   }
 
   void report(int64_t actual_ns, int64_t period_ns, bool drawn = true, bool placement_scans = false) {
@@ -422,6 +442,9 @@ class FrameHint {
                               now - resume_notified_at_ <= kIdleGapNs;
     if (resume) reported_ns = std::max(actual_ns, effective_target * 2);
     last_report_at_ = now;
+    last_report_at_atomic_.store(now, std::memory_order_relaxed);
+    has_any_session_atomic_.store(session_ != nullptr || guest_session_ != nullptr,
+                                  std::memory_order_relaxed);
     auto send = [&](void* session, int64_t duration) {
       if (!session) return 0;
       if (resume && !pre_notified && seams_.notify_workload_increase)
@@ -1248,21 +1271,35 @@ class FrameHint {
 #endif
     for (;;) {
       AsyncReport req;
+      bool do_report = false;
+      bool do_resume = false;
       {
         std::unique_lock<std::mutex> hold(async_lock_);
-        async_cv_.wait(hold, [&] { return async_stop_ || async_has_pending_; });
-        if (async_stop_ && !async_has_pending_) return;
-        req = async_pending_;
-        async_has_pending_ = false;
+        async_cv_.wait(hold, [&] {
+          return async_stop_ || async_has_pending_ || async_resume_pending_;
+        });
+        if (async_stop_ && !async_has_pending_ && !async_resume_pending_) return;
+        if (async_resume_pending_) {
+          do_resume = true;
+          async_resume_pending_ = false;
+        }
+        if (async_has_pending_) {
+          req = async_pending_;
+          do_report = true;
+          async_has_pending_ = false;
+        }
         async_busy_ = true;
       }
-      report_with_reporter(req.actual_ns, req.period_ns, req.drawn, req.placement_scans,
-                           req.reporter_tid);
+      if (do_resume) notify_resume();
+      if (do_report) {
+        report_with_reporter(req.actual_ns, req.period_ns, req.drawn, req.placement_scans,
+                             req.reporter_tid);
+      }
       {
         std::lock_guard<std::mutex> hold(async_lock_);
         async_busy_ = false;
-        if (!async_has_pending_) async_done_cv_.notify_all();
-        if (async_stop_ && !async_has_pending_) return;
+        if (!async_has_pending_ && !async_resume_pending_) async_done_cv_.notify_all();
+        if (async_stop_ && !async_has_pending_ && !async_resume_pending_) return;
       }
     }
   }
@@ -1277,6 +1314,9 @@ class FrameHint {
   std::thread async_thread_;
   AsyncReport async_pending_;
   bool async_has_pending_ = false;
+  bool async_resume_pending_ = false;
   bool async_busy_ = false;
   bool async_stop_ = false;
+  std::atomic<int64_t> last_report_at_atomic_{-1};
+  std::atomic<bool> has_any_session_atomic_{false};
 };

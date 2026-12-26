@@ -7,7 +7,7 @@ project(idroid LANGUAGES CXX ASM)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_compile_options(-O3 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
+add_compile_options(-O3 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
                     -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
 
 # Guest callbacks execute host text with the guest's TLS and reserved x18.
@@ -73,4 +73,4 @@ add_executable(ikernel
   kernel/kevent.cpp
 )
 target_include_directories(ikernel PRIVATE kernel)
-target_link_options(ikernel PRIVATE -static)
+target_link_options(ikernel PRIVATE -static -Wl,--gc-sections)

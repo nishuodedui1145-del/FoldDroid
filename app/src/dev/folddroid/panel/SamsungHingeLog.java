@@ -52,6 +52,8 @@ final class SamsungHingeLog {
             Pattern.compile("\\]folding_angle ts=(\\d+) ns value \\[\\s*(\\d+)/");
     private static final Pattern LID_ANGLE_FUSION =
             Pattern.compile("\\]lid_angle_fusion ts=(\\d+) ns value \\[\\d+/\\s*(\\d+)/");
+    private static final Pattern HINGE_ANGLE =
+            Pattern.compile("hinge_angle ts=(\\d+) ns value \\d+/(\\d+)/");
     private static final Pattern DEVICE_MODE =
             Pattern.compile("\\]folding_angle device_mode\\(\\d+ -> (\\d+)\\)");
 
@@ -102,6 +104,18 @@ final class SamsungHingeLog {
         }
         if (line.contains("lid_angle_fusion")) {
             Matcher m = LID_ANGLE_FUSION.matcher(line);
+            if (m.find()) {
+                try {
+                    long ts = Long.parseLong(m.group(1));
+                    int deg = Math.max(0, Math.min(180, Integer.parseInt(m.group(2))));
+                    return new ParsedLine(deg, ts, -1);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            return null;
+        }
+        if (line.contains("hinge_angle")) {
+            Matcher m = HINGE_ANGLE.matcher(line);
             if (m.find()) {
                 try {
                     long ts = Long.parseLong(m.group(1));
@@ -219,7 +233,8 @@ final class SamsungHingeLog {
             }
         }
 
-        if (stream == null && hasReadLogsPermission()) {
+        // Android 13+ logd shows LogAccessDialogActivity for app-UID READ_LOGS; use Shizuku/root there.
+        if (stream == null && Build.VERSION.SDK_INT < 33 && hasReadLogsPermission()) {
             try {
                 Process p = new ProcessBuilder("logcat", "-v", "raw", "-T", "1", "-s", "sensors-hal:I")
                         .redirectErrorStream(true)
@@ -268,6 +283,7 @@ final class SamsungHingeLog {
     }
 
     private void runReader(int gen, InputStream in, Runnable kill, String backend) {
+        boolean loggedFirstSample = false;
         try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
@@ -277,6 +293,10 @@ final class SamsungHingeLog {
                 ParsedLine parsed = parseLine(line);
                 if (parsed == null) continue;
                 if (parsed.angleDeg >= 0) {
+                    if (!loggedFirstSample) {
+                        loggedFirstSample = true;
+                        Log.i(TAG, "SamsungHingeLog (" + backend + "): first continuous sample deg=" + parsed.angleDeg);
+                    }
                     final float deg = parsed.angleDeg;
                     final long ts = parsed.timestampNs;
                     mainHandler.post(() -> {

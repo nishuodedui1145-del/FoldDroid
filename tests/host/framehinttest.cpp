@@ -2540,6 +2540,16 @@ void test_async_post_report() {
         "post_report delivers frame duration asynchronously");
   check(!fake.made.empty() && fake.made.back().size() == 1 && fake.made.back()[0] == 20,
         "post_report preserves caller reporter TID in ADPF session");
+  // Active frame (within idle gap): post_notify_resume is a lock-free no-op.
+  fake.now += 10000000;
+  hint.post_notify_resume();
+  hint.flush_async();
+  check(fake.workload_increases.empty(), "post_notify_resume is a no-op during active frames");
+  // Idle gap (> 250 ms): post_notify_resume fires asynchronously.
+  fake.now += 500000000;
+  hint.post_notify_resume();
+  hint.flush_async();
+  check(!fake.workload_increases.empty(), "post_notify_resume fires asynchronously after idle gap");
 }
 
 int main() {

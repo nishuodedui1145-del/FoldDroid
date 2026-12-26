@@ -4118,7 +4118,7 @@ class Host {
                                                       display_out_->display_period_ns());
       if (clamped > 0) period_ns = static_cast<uint64_t>(clamped);
     }
-    if (g_frame_hint) frame_hint_.notify_resume();
+    if (g_frame_hint) frame_hint_.post_notify_resume();
     std::unique_lock<std::mutex> hold(present_lock_);
     PresentStage stage(frame);
     stage.locked();
