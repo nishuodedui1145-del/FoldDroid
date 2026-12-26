@@ -873,6 +873,8 @@ public final class SettingsActivity extends Activity {
         else if (titleRes == R.string.settings_lock_screen) summaryRes = R.string.settings_lock_screen_detail;
         else if (titleRes == R.string.settings_duo_lock_landscape)
             summaryRes = R.string.settings_duo_lock_landscape_detail;
+        else if (titleRes == R.string.settings_duo_fill_screen)
+            summaryRes = R.string.settings_duo_fill_screen_detail;
         else if (titleRes == R.string.safe_start) summaryRes = R.string.safe_detail;
         else if (titleRes == R.string.settings_delete_system) summaryRes = R.string.settings_delete_system_detail;
         else if (titleRes == R.string.settings_serial) summaryRes = R.string.settings_serial_detail;
@@ -1114,6 +1116,9 @@ public final class SettingsActivity extends Activity {
         if (current == Device.DUO) {
             indexSetting(R.string.settings_duo_lock_landscape,
                     "duo fold landscape rotation lock gravity 横屏 锁定 旋转 重力", Page.DISPLAY,
+                    R.drawable.ic_ui_home_display, indigo);
+            indexSetting(R.string.settings_duo_fill_screen,
+                    "duo fold fill screen aspect stretch crop 铺满 全屏 比例 裁剪", Page.DISPLAY,
                     R.drawable.ic_ui_home_display, indigo);
         }
         if (current == Device.MAC) {
