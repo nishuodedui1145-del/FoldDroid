@@ -1124,6 +1124,7 @@ final class Kernel {
 
     /** shutdown, but for the background service. `companion`: a companion watch ends with its phone. */
     private static void powerOff(Context c, boolean companion) {
+        Gpu.stopWatchdog();
         WifiLink.stop();
         ExitReport.finish();
         TorchLink.turnOff();

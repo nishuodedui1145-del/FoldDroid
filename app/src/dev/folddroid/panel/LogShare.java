@@ -54,6 +54,7 @@ final class LogShare {
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             tail(out, PREVIOUS, new File(home, PREVIOUS), PREVIOUS_BYTES);
+            tail(out, GPU_PREVIOUS, new File(home, GPU_PREVIOUS), PREVIOUS_BYTES);
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         });
@@ -229,14 +230,25 @@ final class LogShare {
     }
 
     private static final String PREVIOUS = "ikernel.previous.log";
+    private static final String GPU_PREVIOUS = "gpu-host.previous.log";
     private static final int PREVIOUS_BYTES = 64 * 1024;
 
     // ProcessBuilder truncates ikernel.log even if the user only reopens the app to
     // share a failure. Keep one bounded tail per device, never a growing log history.
     static void beforeBoot(File home) {
-        File previous = new File(home, PREVIOUS);
+        savePreviousLog(home, "ikernel.log", PREVIOUS);
+    }
+
+    // Gpu.start deletes gpu-host.log before launching the next host; keep the last
+    // bounded tail so a silent gpu-host death stays visible after the next start.
+    static void beforeGpuStart(File home) {
+        savePreviousLog(home, "gpu-host.log", GPU_PREVIOUS);
+    }
+
+    private static void savePreviousLog(File home, String sourceName, String previousName) {
+        File previous = new File(home, previousName);
         File tmp = null;
-        try (RandomAccessFile in = new RandomAccessFile(new File(home, "ikernel.log"), "r")) {
+        try (RandomAccessFile in = new RandomAccessFile(new File(home, sourceName), "r")) {
             long time = modified(in);
             long end = in.length();
             long start = Math.max(0, end - PREVIOUS_BYTES);

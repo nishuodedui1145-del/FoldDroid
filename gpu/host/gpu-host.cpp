@@ -182,6 +182,57 @@ void install() {
   sa.sa_flags = SA_RESTART;
   sigaction(kSignal, &sa, nullptr);
 }
+
+void on_crash(int sig, siginfo_t* info, void*) {
+  Frames f{};
+  _Unwind_Backtrace(step, &f);
+  char line[8192];
+  char name[32] = "?";
+  int fd = open("/proc/thread-self/comm", O_RDONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    ssize_t n = read(fd, name, sizeof name - 1);
+    if (n > 0) {
+      name[n] = 0;
+      if (name[n - 1] == '\n') name[n - 1] = 0;
+    }
+    close(fd);
+  }
+  const uintptr_t addr = info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0;
+  int at = snprintf(line, sizeof line, "gpu-host: fatal signal %d addr %#lx thread %d (%s):\n",
+                    sig, static_cast<unsigned long>(addr),
+                    static_cast<int>(syscall(SYS_gettid)), name);
+  if (at < 0) at = 0;
+  else if (at >= static_cast<int>(sizeof line)) at = static_cast<int>(sizeof line) - 1;
+  for (int i = 1; i < f.n && at < static_cast<int>(sizeof line) - 200; ++i) {
+    Dl_info dli{};
+    int wrote = 0;
+    if (dladdr(reinterpret_cast<void*>(f.pc[i]), &dli) && dli.dli_fname) {
+      const char* base = strrchr(dli.dli_fname, '/');
+      wrote = snprintf(line + at, sizeof line - at, "  %s+%#lx %s\n",
+                       base ? base + 1 : dli.dli_fname,
+                       static_cast<unsigned long>(f.pc[i] - reinterpret_cast<uintptr_t>(dli.dli_fbase)),
+                       dli.dli_sname ? dli.dli_sname : "");
+    } else {
+      wrote = snprintf(line + at, sizeof line - at, "  %#lx\n", static_cast<unsigned long>(f.pc[i]));
+    }
+    if (wrote > 0) {
+      const int cap = static_cast<int>(sizeof line) - 1;
+      at = (wrote >= cap - at) ? cap : at + wrote;
+    }
+  }
+  (void)!write(2, line, at);
+  raise(sig);
+}
+
+void install_crash_handlers() {
+  struct sigaction sa {};
+  sa.sa_sigaction = on_crash;
+  sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+  sigemptyset(&sa.sa_mask);
+  for (int sig : {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE}) {
+    sigaction(sig, &sa, nullptr);
+  }
+}
 }  // namespace threads
 
 namespace {
@@ -4577,6 +4628,7 @@ int main(int argc, char** argv) {
   sigaddset(&dump_set, SIGUSR2);
   pthread_sigmask(SIG_BLOCK, &dump_set, nullptr);
   threads::install();
+  threads::install_crash_handlers();
   start_binder_pool();
   static Host host;
   static DisplayOut display(say);

@@ -17,6 +17,7 @@ import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -32,6 +33,11 @@ import java.util.UUID;
  */
 final class Gpu {
     private static final String TAG = "iDroid";
+    private static final Object WATCHDOG_LOCK = new Object();
+    private static final int WATCHDOG_MAX_RESTARTS = 3;
+    private static final long WATCHDOG_WINDOW_NS = 60_000_000_000L;
+    private static long activeGeneration;
+    private static Process activeProcess;
     // Abstract socket names are shared with other boots, including hosts started by run-as.
     // Never reuse a name across launches, even when retrying the same device and driver.
     static String newSocket(boolean probe) {
@@ -227,6 +233,7 @@ final class Gpu {
             invalidateStaleCache(c, dir, host, bundleDst);
             // Inspect the previous boot's log before clearing it (preferTurnip).
             List<Attempt> order = attempts(c, home, policy);
+            LogShare.beforeGpuStart(home);
             log.delete();
             boolean prepDone = false;
             if (beforeOptions != null && needsIdentityPanel(device, display)) {
@@ -269,6 +276,7 @@ final class Gpu {
                 if (listens(p, log, from, socket)) {
                     Probe probe = a.effectiveProbe(policy.device, policy.appsOnly, log, from);
                     Log.i(TAG, "the GPU's host is up (" + a.name() + ", " + probe + ")");
+                    startWatchdog(p, home, dir, log, socket, new ArrayList<>(cmd), a.small);
                     remember(c, home, a, policy.driver, !timedOut);
                     if (beforeOptions != null && !prepDone) {
                         beforeOptions.run();
@@ -1041,6 +1049,84 @@ final class Gpu {
         p.destroy();
         Log.w(TAG, "cannot make tvOS's Metal bundle (see " + output + ")");
         return false;
+    }
+
+    static void stopWatchdog() {
+        synchronized (WATCHDOG_LOCK) {
+            ++activeGeneration;
+            activeProcess = null;
+        }
+    }
+
+    private static void startWatchdog(Process initial, File home, File dir, File log,
+            String socket, List<String> cmd, boolean small) {
+        final long gen;
+        synchronized (WATCHDOG_LOCK) {
+            gen = ++activeGeneration;
+            activeProcess = initial;
+        }
+        Thread t = new Thread(() -> {
+            Process proc = initial;
+            ArrayDeque<Long> restarts = new ArrayDeque<>();
+            while (true) {
+                int code;
+                try {
+                    code = proc.waitFor();
+                } catch (InterruptedException e) {
+                    return;
+                }
+                synchronized (WATCHDOG_LOCK) {
+                    if (gen != activeGeneration) return;
+                    if (activeProcess == proc) activeProcess = null;
+                }
+                long now = System.nanoTime();
+                while (!restarts.isEmpty() && now - restarts.peekFirst() > WATCHDOG_WINDOW_NS)
+                    restarts.removeFirst();
+                int count = restarts.size();
+                Log.e(TAG, "GPU host exited unexpectedly (code=" + code
+                        + ", socket=" + socket + ", restarts=" + count + ")");
+                LogShare.beforeGpuStart(home);
+                if (count >= WATCHDOG_MAX_RESTARTS) {
+                    Log.e(TAG, "GPU host restart limit reached for " + socket + "; giving up");
+                    return;
+                }
+                try {
+                    Thread.sleep(150);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                synchronized (WATCHDOG_LOCK) {
+                    if (gen != activeGeneration) return;
+                }
+                restarts.addLast(System.nanoTime());
+                try {
+                    long from = log.length();
+                    Process next = launch(cmd, dir, log, small);
+                    synchronized (WATCHDOG_LOCK) {
+                        if (gen != activeGeneration) {
+                            end(next);
+                            return;
+                        }
+                        activeProcess = next;
+                    }
+                    if (!listens(next, log, from, socket)) {
+                        Log.w(TAG, "GPU host failed to restart on " + socket);
+                        end(next);
+                        synchronized (WATCHDOG_LOCK) {
+                            if (gen == activeGeneration && activeProcess == next) activeProcess = null;
+                        }
+                        return;
+                    }
+                    Log.i(TAG, "GPU host restarted on " + socket);
+                    proc = next;
+                } catch (IOException | InterruptedException e) {
+                    Log.w(TAG, "GPU host restart failed on " + socket, e);
+                    return;
+                }
+            }
+        }, "gpu-host-watchdog");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** Whether `log`, from byte `from` on (its first 64 KiB of that), says `what`. */

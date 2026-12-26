@@ -453,11 +453,21 @@ int take_connection(uint32_t* generation, uint64_t* owner, bool require_open) {
     client = g_client;
     key = g_key;
   }
-  const int fd = dial();
+  int fd = dial();
+  int error = fd < 0 ? errno : 0;
+  // Give the Android watchdog a brief window to rebind the same socket after an unexpected exit.
+  for (int retry = 0; fd < 0 && error == ECONNREFUSED && retry < 6; ++retry) {
+    usleep(100000);
+    {
+      std::lock_guard<std::mutex> hold(g_lock);
+      if (*generation != g_generation) return -2;
+    }
+    fd = dial();
+    error = fd < 0 ? errno : 0;
+  }
   if (fd < 0) {
     // Repeated refusals can displace the crash from the previous boot's 64 KiB
     // tail. Keep the first and each doubling, without delaying a single retry.
-    const int error = errno;
     if (error == ECONNREFUSED) {
       const uint32_t count = g_refusals->fetch_add(1, std::memory_order_relaxed) + 1;
       if (std::has_single_bit(count))

@@ -76,7 +76,20 @@ public class LogTailTest {
             Files.delete(log.toPath());
             LogShare.beforeBoot(dir);
             if (previous.exists()) throw new AssertionError("stale boot");
+            File gpuLog = new File(dir, "gpu-host.log");
+            File gpuPrev = new File(dir, "gpu-host.previous.log");
+            Files.write(gpuLog.toPath(), "line1\ngpu crash\n".getBytes(StandardCharsets.UTF_8));
+            if (!gpuLog.setLastModified(MODIFIED)) throw new AssertionError("gpu mtime");
+            LogShare.beforeGpuStart(dir);
+            if (gpuPrev.lastModified() != MODIFIED) throw new AssertionError("gpu previous mtime");
+            if (!"line1\ngpu crash\n".equals(new String(Files.readAllBytes(gpuPrev.toPath()), StandardCharsets.UTF_8)))
+                throw new AssertionError("gpu previous content");
+            Files.delete(gpuLog.toPath());
+            LogShare.beforeGpuStart(dir);
+            if (gpuPrev.exists()) throw new AssertionError("stale gpu log");
         } finally {
+            new File(dir, "gpu-host.log").delete();
+            new File(dir, "gpu-host.previous.log").delete();
             log.delete();
             previous.delete();
             dir.delete();
