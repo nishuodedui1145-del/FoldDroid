@@ -755,9 +755,10 @@ void test_guest_work() {
   check(frame(period, 300000) == 700000 && frame(3 * period, 12 * ms) == 12 * ms,
         "non-overlapping reports use the larger measurement without adding them");
   check(frame(2 * period, 7 * ms, false) == 700000 &&
-            frame(5 * period, 21 * ms) == 700000 &&
+            frame(5 * period, 21 * ms) == 21 * ms &&
+            frame(15 * period, 21 * ms) == 700000 &&
             frame(2 * period, 20 * ms) == 700000,
-        "failed copies, gaps and impossible deltas keep the original report");
+        "failed copies, gaps over 100 ms and impossible deltas keep the original report; slow frames pair");
   check(frame(2 * period, 7 * ms, true, 8333333) == 700000 &&
             frame(2 * period, 7 * ms, true, 8333333) == 7 * ms,
         "changing refresh needs a new pair of readings");
@@ -2425,6 +2426,55 @@ void test_guest_cold_launch_boost() {
   }
 }
 
+void test_pre_frame_notify_resume() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  fake.guests[201] = "SpringBoard";
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.add_guest(201, true);
+  hint.report(4000000, 8000000);
+  check(fake.workload_increases.empty(), "initial report sends no workload increase");
+
+  // Active frames within 250 ms do not trigger notify_resume().
+  fake.now += 10000000;
+  hint.notify_resume();
+  check(fake.workload_increases.empty(), "notify_resume() is a no-op during active frames");
+
+  // After an idle gap (> 250 ms), notify_resume() notifies both host and guest sessions ahead
+  // of report(), and neither a repeated notify_resume() nor the subsequent report() duplicates it.
+  fake.now += 250000001;
+  hint.notify_resume();
+  check(fake.workload_increases.size() == 2 && fake.workload_increases[0].cpu &&
+            fake.workload_increases[0].gpu && fake.workload_increases[1].cpu &&
+            fake.workload_increases[1].gpu,
+        "notify_resume() fires workload increase on host and guest sessions before frame completes");
+  hint.notify_resume();
+  check(fake.workload_increases.size() == 2, "repeated notify_resume() during same idle wake does not duplicate");
+
+  fake.now += 5000000;
+  hint.report(3000000, 8000000);
+  check(fake.workload_increases.size() == 2,
+        "report() after pre-frame notify_resume() does not emit duplicate workload increase");
+  check(fake.reports.size() >= 2 && fake.reports.back() == 12000000,
+        "report() after pre-frame notify_resume() still applies resume duration headroom");
+
+  // If notify_resume() fires for a present that returns without calling report(), a later idle
+  // gap (> 250 ms) must still fire a fresh pre-frame hint and fallback report notification.
+  fake.now += 250000001;
+  hint.notify_resume();
+  check(fake.workload_increases.size() == 4,
+        "unreported present fires pre-frame workload increase");
+  fake.now += 250000001;
+  hint.notify_resume();
+  check(fake.workload_increases.size() == 6,
+        "second idle gap after unreported present fires fresh pre-frame workload increase");
+  fake.now += 250000001;
+  hint.report(3000000, 8000000);
+  check(fake.workload_increases.size() == 8,
+        "report() after an expired unreported notify_resume() still fires fallback workload increase");
+}
+
 int main() {
   test_frame_policy();
   test_timeout_samples();
@@ -2471,6 +2521,7 @@ int main() {
   test_live_proc_drops_vanished_host_tid();
   test_no_import_workers_and_fresh_other_priority();
   test_guest_cold_launch_boost();
+  test_pre_frame_notify_resume();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

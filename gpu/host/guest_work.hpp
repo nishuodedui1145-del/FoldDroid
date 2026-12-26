@@ -187,8 +187,8 @@ class GuestWork {
     }
     const int64_t gap = now - previous_at_;
     const bool pair = previous_ == active_ && previous_period_ == period &&
-                      period > 0 && period <= 50000000 && gap > 0 && gap <= 50000000 &&
-                      gap < 4 * period && count > previous_ns_;
+                      period > 0 && period <= 50000000 && gap > 0 && gap <= kMaxPairGapNs &&
+                      count > previous_ns_;
     const uint64_t delta = pair ? count - previous_ns_ : 0;
     previous_ = active_;
     previous_ns_ = count;
@@ -209,6 +209,9 @@ class GuestWork {
   }
 
   static constexpr int64_t kScanNs = 500000000, kStaleNs = 2000000000;
+  // Allow slow 120 Hz frames (e.g. 35-80 ms) to still pair CPU runtime deltas instead of
+  // starving guest_work under the old 4 * period (33.3 ms) cap.
+  static constexpr int64_t kMaxPairGapNs = 100000000;
   // Slightly below 50 ms so 3 frames at 60 Hz or 6 frames at 120 Hz (49.999998 ms)
   // do not miss the window by nanoseconds of integer division rounding.
   static constexpr int64_t kLaunchScanNs = 48000000, kLaunchWindowNs = 1500000000;
