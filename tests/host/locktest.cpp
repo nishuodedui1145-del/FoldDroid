@@ -1089,7 +1089,7 @@ int main() {
     check("idle again", s.busy(610 * kSec), 0);
   }
 
-  // ShedHistory: per-path exponential backoff (20 s -> 640 s), reset after another full
+  // ShedHistory: per-path exponential backoff (60 s -> 1920 s), reset after another full
   // wait spared, 20 s override under severe pressure, path independence, and 512-slot
   // oldest-entry eviction.
   {
@@ -1115,14 +1115,14 @@ int main() {
       }
     };
 
-    // 6a. Doubling sequence (20, 40, 80, 160, 320, 640 s) and cap at 640 s, starting at t = 0.
+    // 6a. Doubling sequence (60, 120, 240, 480, 960, 1920 s) and cap at 1920 s, starting at t = 0.
     const char* wallpaper =
         "/System/Library/ExtensionKit/Extensions/Wallpaper.appex/Wallpaper";
     if (!hist.may_shed(wallpaper, 0, false) || !hist.may_shed(wallpaper, 0, true)) {
       printf("ShedHistory(initial): FAILED (fresh path blocked)\n");
       shed_failures++;
     }
-    const int64_t ladder_s[] = {20, 40, 80, 160, 320, 640, 640, 640};
+    const int64_t ladder_s[] = {60, 120, 240, 480, 960, 1920, 1920, 1920};
     int64_t t = 0;
     for (int step = 0; step < 8; ++step) {
       const int64_t wait = ladder_s[step] * kSec;
@@ -1140,51 +1140,51 @@ int main() {
     const char* poster =
         "/System/Library/ExtensionKit/Extensions/Poster.appex/Poster";
     t = 100 * kSec;
-    hist.shed(poster, t);  // wait = 20 s
-    // Spared 2*20 s - 1 ns -> still doubles to 40 s.
-    t += 2 * 20 * kSec - 1;
+    hist.shed(poster, t);  // wait = 60 s
+    // Spared 2*60 s - 1 ns -> still doubles to 120 s.
+    t += 2 * 60 * kSec - 1;
     hist.shed(poster, t);
-    check_boundary("doubling_before_2w_40s", poster, t, 40 * kSec, false);
-    // Spared 2*40 s - 1 ns -> still doubles to 80 s.
-    t += 2 * 40 * kSec - 1;
+    check_boundary("doubling_before_2w_120s", poster, t, 120 * kSec, false);
+    // Spared 2*120 s - 1 ns -> still doubles to 240 s.
+    t += 2 * 120 * kSec - 1;
     hist.shed(poster, t);
-    check_boundary("doubling_before_2w_80s", poster, t, 80 * kSec, false);
-    // Spared exact 2*80 s -> resets to 20 s.
-    t += 2 * 80 * kSec;
+    check_boundary("doubling_before_2w_240s", poster, t, 240 * kSec, false);
+    // Spared exact 2*240 s -> resets to 60 s.
+    t += 2 * 240 * kSec;
     hist.shed(poster, t);
-    check_boundary("reset_at_exact_2w", poster, t, 20 * kSec, false);
-    // Re-shedding right after reset doubles again (20 -> 40 s).
-    t += 20 * kSec;
+    check_boundary("reset_at_exact_2w", poster, t, 60 * kSec, false);
+    // Re-shedding right after reset doubles again (60 -> 120 s).
+    t += 60 * kSec;
     hist.shed(poster, t);
-    check_boundary("redouble_after_reset", poster, t, 40 * kSec, false);
-    // At 20 s base wait, shed at +25 s (5 s after expiry) still doubles to 40 s.
+    check_boundary("redouble_after_reset", poster, t, 120 * kSec, false);
+    // At 60 s base wait, shed at +75 s (15 s after expiry) still doubles to 120 s.
     hist = proc::ShedHistory{};
     t = 400 * kSec;
     hist.shed(poster, t);
-    t += 25 * kSec;
+    t += 75 * kSec;
     hist.shed(poster, t);
-    check_boundary("doubling_mid_window_40s", poster, t, 40 * kSec, false);
-    // At 20 s base wait, spared exact 2*20 s stays at 20 s (does not double).
+    check_boundary("doubling_mid_window_120s", poster, t, 120 * kSec, false);
+    // At 60 s base wait, spared exact 2*60 s stays at 60 s (does not double).
     hist = proc::ShedHistory{};
     t = 500 * kSec;
     hist.shed(poster, t);
-    t += 2 * 20 * kSec;
+    t += 2 * 60 * kSec;
     hist.shed(poster, t);
-    check_boundary("base_reset_at_2w", poster, t, 20 * kSec, false);
-    // At 640 s cap: 2*640 s - 1 ns stays 640 s; exact 2*640 s resets to 20 s.
+    check_boundary("base_reset_at_2w", poster, t, 60 * kSec, false);
+    // At 1920 s cap: 2*1920 s - 1 ns stays 1920 s; exact 2*1920 s resets to 60 s.
     hist = proc::ShedHistory{};
     t = 1000 * kSec;
     for (int i = 0; i < 6; ++i) {
       hist.shed(poster, t);
       t += ladder_s[i] * kSec;
     }
-    hist.shed(poster, t);  // wait = 640 s
-    t += 2 * 640 * kSec - 1;
+    hist.shed(poster, t);  // wait = 1920 s
+    t += 2 * 1920 * kSec - 1;
     hist.shed(poster, t);
-    check_boundary("cap_before_2w_640s", poster, t, 640 * kSec, false);
-    t += 2 * 640 * kSec;
+    check_boundary("cap_before_2w_1920s", poster, t, 1920 * kSec, false);
+    t += 2 * 1920 * kSec;
     hist.shed(poster, t);
-    check_boundary("cap_reset_at_exact_2w", poster, t, 20 * kSec, false);
+    check_boundary("cap_reset_at_exact_2w", poster, t, 60 * kSec, false);
 
     // 6c. Switching between normal and severe pressure.
     hist = proc::ShedHistory{};
@@ -1193,21 +1193,21 @@ int main() {
       hist.shed(wallpaper, t);
       t += ladder_s[i] * kSec;
     }
-    hist.shed(wallpaper, t);  // escalated to 640 s
-    // Querying severe overrides to 20 s without erasing the 640 s normal history.
+    hist.shed(wallpaper, t);  // escalated to 1920 s
+    // Querying severe overrides to 20 s without erasing the 1920 s normal history.
     check_boundary("normal_to_severe_query", wallpaper, t, 20 * kSec, true);
     if (hist.may_shed(wallpaper, t + 20 * kSec, false)) {
       printf("ShedHistory(severe_to_normal_query): FAILED (normal wait lost)\n");
       shed_failures++;
     }
-    check_boundary("severe_to_normal_preserved", wallpaper, t, 640 * kSec, false);
-    // Shedding during severe restarts the 20 s severe wait and preserves the 640 s cap.
+    check_boundary("severe_to_normal_preserved", wallpaper, t, 1920 * kSec, false);
+    // Shedding during severe restarts the 20 s severe wait and preserves the 1920 s cap.
     const int64_t t_sev = t + 20 * kSec;
     hist.shed(wallpaper, t_sev);
     check_boundary("shed_during_severe_20s", wallpaper, t_sev, 20 * kSec, true);
-    check_boundary("after_severe_shed_normal_640s", wallpaper, t_sev, 640 * kSec, false);
+    check_boundary("after_severe_shed_normal_1920s", wallpaper, t_sev, 1920 * kSec, false);
     // Repeated sheds under sustained severe still allow re-shedding every 20 s and must
-    // not escalate the normal wait up to 640 s (at most one step to 40 s, then steady).
+    // not escalate the normal wait (stays at 60 s base because 20 s < 60 s).
     hist = proc::ShedHistory{};
     t = 3000 * kSec;
     int64_t t_last_sev = t;
@@ -1221,30 +1221,30 @@ int main() {
       t_last_sev = t;
       t += 20 * kSec;
     }
-    check_boundary("sustained_severe_back_to_normal_40s", poster, t_last_sev, 40 * kSec, false);
+    check_boundary("sustained_severe_back_to_normal_60s", poster, t_last_sev, 60 * kSec, false);
 
     // Shedding before 1x normal wait expires (possible under severe) keeps the wait level
     // unchanged and restarts the timer; doubling only happens in [1x wait, 2x wait).
     hist = proc::ShedHistory{};
     t = 3500 * kSec;
-    hist.shed(poster, t);          // 20 s
-    t += 20 * kSec;
-    hist.shed(poster, t);          // 40 s
-    t += 40 * kSec - 1;            // 1 ns before 1x wait (40 s): keeps 40 s
+    hist.shed(poster, t);          // 60 s
+    t += 60 * kSec;
+    hist.shed(poster, t);          // 120 s
+    t += 120 * kSec - 1;           // 1 ns before 1x wait (120 s): keeps 120 s
     hist.shed(poster, t);
-    check_boundary("early_shed_at_40s_minus_1ns", poster, t, 40 * kSec, false);
-    t += 40 * kSec;                // exact 1x wait (40 s): doubles to 80 s
+    check_boundary("early_shed_at_120s_minus_1ns", poster, t, 120 * kSec, false);
+    t += 120 * kSec;               // exact 1x wait (120 s): doubles to 240 s
     hist.shed(poster, t);
-    check_boundary("ontime_shed_at_40s_doubles_80s", poster, t, 80 * kSec, false);
-    t += 20 * kSec;                // severe kill 60 s before 80 s expires: keeps 80 s
+    check_boundary("ontime_shed_at_120s_doubles_240s", poster, t, 240 * kSec, false);
+    t += 20 * kSec;                // severe kill 220 s before 240 s expires: keeps 240 s
     hist.shed(poster, t);
-    check_boundary("early_severe_keeps_80s", poster, t, 80 * kSec, false);
-    t += 80 * kSec - 1;            // 1 ns before 1x wait (80 s): still keeps 80 s
+    check_boundary("early_severe_keeps_240s", poster, t, 240 * kSec, false);
+    t += 240 * kSec - 1;           // 1 ns before 1x wait (240 s): still keeps 240 s
     hist.shed(poster, t);
-    check_boundary("early_shed_at_80s_minus_1ns", poster, t, 80 * kSec, false);
-    t += 80 * kSec;                // exact 1x wait (80 s): doubles to 160 s
+    check_boundary("early_shed_at_240s_minus_1ns", poster, t, 240 * kSec, false);
+    t += 240 * kSec;               // exact 1x wait (240 s): doubles to 480 s
     hist.shed(poster, t);
-    check_boundary("ontime_shed_at_80s_doubles_160s", poster, t, 160 * kSec, false);
+    check_boundary("ontime_shed_at_240s_doubles_480s", poster, t, 480 * kSec, false);
 
     // 6d. Path independence (shared prefix, empty string vs "/").
     hist = proc::ShedHistory{};
@@ -1260,17 +1260,17 @@ int main() {
       shed_failures++;
     }
     hist.shed(p_b, t);
-    check_boundary("independent_b_20s", p_b, t, 20 * kSec, false);
-    // Re-shedding p_b at +20 s must not disturb p_a's 640 s wait.
+    check_boundary("independent_b_60s", p_b, t, 60 * kSec, false);
+    // Re-shedding p_b at +60 s must not disturb p_a's 1920 s wait.
     hist.shed(p_a, t);
-    hist.shed(p_b, t + 20 * kSec);
-    if (hist.may_shed(p_a, t + 640 * kSec - 1, false) ||
-        !hist.may_shed(p_a, t + 640 * kSec, false)) {
-      printf("ShedHistory(independent_a_640s): FAILED\n");
+    hist.shed(p_b, t + 60 * kSec);
+    if (hist.may_shed(p_a, t + 1920 * kSec - 1, false) ||
+        !hist.may_shed(p_a, t + 1920 * kSec, false)) {
+      printf("ShedHistory(independent_a_1920s): FAILED\n");
       shed_failures++;
     }
     hist.shed("", t);
-    if (hist.may_shed("", t + 20 * kSec - 1, false) || !hist.may_shed("", t + 20 * kSec, false) ||
+    if (hist.may_shed("", t + 60 * kSec - 1, false) || !hist.may_shed("", t + 60 * kSec, false) ||
         !hist.may_shed("/", t, false)) {
       printf("ShedHistory(empty_vs_slash): FAILED\n");
       shed_failures++;
@@ -1304,15 +1304,15 @@ int main() {
     }
 
     // Re-shedding an existing entry refreshes its age so the next-oldest is evicted, and
-    // keeps its doubled wait; evicting an escalated entry resets its history to 20 s.
+    // keeps its doubled wait; evicting an escalated entry resets its history to 60 s.
     hist = proc::ShedHistory{};
     const int64_t t_base = 6000 * kSec;
-    hist.shed(paths[0], t_base);  // wait = 20 s
-    const int64_t t_fill = t_base + 20 * kSec;
+    hist.shed(paths[0], t_base);  // wait = 60 s
+    const int64_t t_fill = t_base + 60 * kSec;
     for (int i = 1; i < 512; ++i) hist.shed(paths[i], t_fill + i);
-    // Refresh paths[0] before paths[512] arrives: paths[0] gets at_ns = t_fill + 1000, wait 40 s.
+    // Refresh paths[0] before paths[512] arrives: paths[0] gets at_ns = t_fill + 1000, wait 120 s.
     // Updating an existing entry on a full table must not evict paths[1..511].
-    // Now paths[1] (at_ns = t_fill + 1) is the oldest entry and still within its 20 s wait.
+    // Now paths[1] (at_ns = t_fill + 1) is the oldest entry and still within its 60 s wait.
     hist.shed(paths[0], t_fill + 1000);
     if (hist.may_shed(paths[1], t_fill + 1000, false)) {
       printf("ShedHistory(refresh_no_evict): FAILED (paths[1] evicted on update)\n");
@@ -1323,9 +1323,9 @@ int main() {
       printf("ShedHistory(refresh_evict_next): FAILED (paths[1] not evicted)\n");
       shed_failures++;
     }
-    if (hist.may_shed(paths[0], t_fill + 1000 + 40 * kSec - 1, false) ||
-        !hist.may_shed(paths[0], t_fill + 1000 + 40 * kSec, false)) {
-      printf("ShedHistory(refresh_keep_40s): FAILED\n");
+    if (hist.may_shed(paths[0], t_fill + 1000 + 120 * kSec - 1, false) ||
+        !hist.may_shed(paths[0], t_fill + 1000 + 120 * kSec, false)) {
+      printf("ShedHistory(refresh_keep_120s): FAILED\n");
       shed_failures++;
     }
     for (int i = 2; i <= 512; ++i) {
@@ -1335,7 +1335,7 @@ int main() {
         break;
       }
     }
-    // Re-inserting evicted paths[1] starts fresh at 20 s; evicting escalated paths[0] resets it.
+    // Re-inserting evicted paths[1] starts fresh at 60 s; evicting escalated paths[0] resets it.
     hist.shed(paths[1], t_fill + 3000);
     if (!hist.may_shed(paths[2], t_fill + 3000, false)) {
       printf("ShedHistory(evict_chain): FAILED (paths[2] not evicted)\n");
@@ -1353,18 +1353,18 @@ int main() {
       printf("ShedHistory(oldest_in_middle): FAILED\n");
       shed_failures++;
     }
-    // Escalated path evicted by 512 newer entries restarts at 20 s.
+    // Escalated path evicted by 512 newer entries restarts at 60 s.
     hist = proc::ShedHistory{};
     t = 8000 * kSec;
     hist.shed(paths[0], t);
-    hist.shed(paths[0], t + 20 * kSec);  // escalated to 40 s
-    for (int i = 1; i <= 512; ++i) hist.shed(paths[i], t + 20 * kSec + i);
-    if (!hist.may_shed(paths[0], t + 20 * kSec + 1000, false)) {
+    hist.shed(paths[0], t + 60 * kSec);  // escalated to 120 s
+    for (int i = 1; i <= 512; ++i) hist.shed(paths[i], t + 60 * kSec + i);
+    if (!hist.may_shed(paths[0], t + 60 * kSec + 1000, false)) {
       printf("ShedHistory(evicted_escalated_query): FAILED\n");
       shed_failures++;
     }
-    hist.shed(paths[0], t + 20 * kSec + 1000);
-    check_boundary("evicted_restarts_at_20s", paths[0], t + 20 * kSec + 1000, 20 * kSec, false);
+    hist.shed(paths[0], t + 60 * kSec + 1000);
+    check_boundary("evicted_restarts_at_60s", paths[0], t + 60 * kSec + 1000, 60 * kSec, false);
 
     printf("ShedHistory: %s\n", shed_failures ? "FAILED" : "ok");
     failures += shed_failures;

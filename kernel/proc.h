@@ -434,14 +434,15 @@ bool should_run_shell_resume_warm(uint32_t seen_gen, uint32_t cur_gen, bool hidd
                                   pid_t skip_host_pid, pid_t self_host_pid);
 // What was shed, by path, so that one iOS starts again at once is not killed in a loop. The
 // extension that draws the wallpaper is in use while it shows: shed, it comes straight back, and
-// killing it every 20 s for as long as memory stays low costs its whole launch each time and
+// killing it every 60 s for as long as memory stays low costs its whole launch each time and
 // gives nothing back. Each time a path is shed again soon after its wait ended, the wait doubles
-// (20 s up to 640 s); one that stayed away as long again starts over. Idle ones, which do not
+// (60 s up to 1920 s); one that stayed away as long again starts over. Idle ones, which do not
 // come back, are shed as before, and below severe_pct the wait is 20 s whatever the history.
 // For one thread (pid 1's).
 class ShedHistory {
  public:
-  static constexpr int64_t kBaseNs = 20000000000LL;
+  static constexpr int64_t kBaseNs = 60000000000LL;
+  static constexpr int64_t kSevereBaseNs = 20000000000LL;
   static constexpr int kMaxDoublings = 5;
   // How long a path shed `again` times in a row is left alone.
   static constexpr int64_t wait_ns(int again) {
