@@ -94,3 +94,4 @@ AIR-bind-program-scope-textures-and-samplers-as-para.patch
 Runtime-use-a-second-Vulkan-queue-for-presenting-on-.patch
 Runtime-allow-M2V_IDLE_LONG_MIB-override-for-idle-lo.patch
 Runtime-fix-over_bound-single-block-batch-eviction-l.patch
+Runtime-narrow-XR10-LinearFeatures-workaround-to-per.patch

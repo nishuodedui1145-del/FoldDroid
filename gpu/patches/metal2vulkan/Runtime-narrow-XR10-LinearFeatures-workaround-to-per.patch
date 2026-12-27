@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=8D=83=E7=94=9F?= <qiansheng@ciallobook-pro.local>
+Date: Sun, 27 Dec 2026 18:24:48 +0800
+Subject: [PATCH] Runtime: narrow XR10 LinearFeatures workaround to per-pass
+ optimal StandIn (M2V_XR10_NARROW)
+
+When M2V_XR10_NARROW is enabled (default; set to 0 for legacy full-device
+OverCause::LinearFeatures copies), renderable two-plane RGB10A8_2P_XR10
+color and R8Unorm alpha targets stay in-place VK_IMAGE_TILING_LINEAR for
+plain passes, avoiding ~46 MB/frame of over-copy bandwidth on Adreno 840.
+
+Passes matching the Adreno GMEM corruption shape (prefer_own_inputs or
+memoryless/transient attachments) automatically attach per-pass optimal
+StandIn images to both color and alpha planes, preserving clean rendering
+in App Library and Today View.
+
+Bump RUNTIME_VERSION from 2717 to 2718.
+
+Upstream-Status: Inappropriate [FoldDroid specific]
+---
+ crates/metal2vulkan-runtime/src/pass.rs       | 73 +++++++++++++++++++
+ .../src/render_encoder.rs                     | 47 ++++++++++--
+ .../metal2vulkan-runtime/src/tests/memory.rs  | 15 ++++
+ crates/metal2vulkan-runtime/src/texture.rs    | 50 ++++++++++++-
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ 5 files changed, 174 insertions(+), 13 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 1eeebb4a533ca430d19c61439d7d7cff06531823..ff7c33f7867f03cdf06f20ffdf26d8d863240f34 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -736,6 +736,8 @@ pub(crate) struct StandIn {
+     /// under unified image layouts (`Core::home`), where its copies name it in the general layout
+     /// too ([`copy_layout`](Self::copy_layout)).
+     pub(crate) layout: vk::ImageLayout,
++    /// The home layout of the underlying linear plane (`a.home`).
++    pub(crate) plane_home: vk::ImageLayout,
+ }
+ 
+ impl StandIn {
+@@ -761,9 +763,35 @@ impl StandIn {
+             copy_in,
+             copy_out,
+             layout: core.home(vk::ImageLayout::ATTACHMENT_OPTIMAL),
++            plane_home: a.home,
+         })
+     }
+ 
++    /// The layout a copy names the underlying linear plane in: general where its home is general,
++    /// else the explicit transfer layout.
++    pub(crate) fn plane_copy_layout(&self, transfer: vk::ImageLayout) -> vk::ImageLayout {
++        match self.plane_home == vk::ImageLayout::GENERAL {
++            true => vk::ImageLayout::GENERAL,
++            false => transfer,
++        }
++    }
++
++    /// The barrier that moves the underlying linear plane from `old` to `new`.
++    pub(crate) fn plane_barrier(
++        &self,
++        old: vk::ImageLayout,
++        new: vk::ImageLayout,
++    ) -> vk::ImageMemoryBarrier2<'static> {
++        let range = vk::ImageSubresourceRange {
++            aspect_mask: vk::ImageAspectFlags::COLOR,
++            base_mip_level: self.level,
++            level_count: 1,
++            base_array_layer: self.layer,
++            layer_count: 1,
++        };
++        layout_barrier(self.plane, range, old, new)
++    }
++
+     /// The layout a copy names the stand-in in, for its role's `transfer` layout: the general
+     /// layout where the pass renders it in the general layout (under unified image layouts),
+     /// `transfer` elsewhere.
+@@ -1453,8 +1481,10 @@ impl Pass {
+             .iter()
+             .flatten();
+         let resolves = colors.clone().filter_map(|t| t.resolve.as_deref());
++        let planes = self.planes[..if self.stands_in { self.planes.len() } else { 0 }].iter();
+         (colors.filter_map(|t| t.stand_in.as_ref()))
+             .chain(resolves.filter_map(|r| r.stand_in.as_ref()))
++            .chain(planes.filter_map(|p| p.stand_in.as_ref()))
+     }
+ 
+     /// The texture of every attachment and resolve the pass holds out of its home layout: the
+@@ -2165,6 +2195,49 @@ impl Pass {
+                 }
+             }
+         }
++        // PERF-01: When M2V_XR10_NARROW is enabled on Adreno (separate_input_stores), renderable
++        // two-plane XR10 textures stay in-place linear for plain passes and only use optimal
++        // StandIn images on passes that match the GMEM corruption shape (own-inputs or memoryless
++        // attachments). Both the color plane and its R8Unorm alpha plane get optimal stand-ins.
++        if core.separate_input_stores && crate::texture::xr10_narrow() {
++            let has_memoryless = self.targets().any(|t| {
++                t.texture.descriptor().storage_mode == crate::StorageMode::Memoryless
++                    || t.attachment
++                        .view_usage
++                        .contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT)
++            });
++            if d.prefer_own_inputs || has_memoryless {
++                let mut attached_xr10 = false;
++                let colors = d.color_attachments.iter();
++                for (t, c) in self.colors.iter_mut().zip(colors) {
++                    let Some(t) = t else {
++                        continue;
++                    };
++                    if t.stand_in.is_none()
++                        && t.ycbcr.is_none()
++                        && t.texture.descriptor().pixel_format == PixelFormat::RGB10A82PXR10
++                        && t.texture.has_stand_ins()
++                    {
++                        let load = c.load_action == LoadAction::Load;
++                        let store = c.store_action != StoreAction::DontCare;
++                        t.stand_in =
++                            Some(StandIn::of(core, &t.texture, &t.attachment, load, store)?);
++                        attached_xr10 = true;
++                    }
++                }
++                if attached_xr10 {
++                    for p in &mut self.planes {
++                        if p.stand_in.is_none() && p.texture.has_stand_ins() {
++                            let load = p.load == vk::AttachmentLoadOp::LOAD;
++                            let store = p.store != vk::AttachmentStoreOp::DONT_CARE;
++                            p.stand_in =
++                                Some(StandIn::of(core, &p.texture, &p.attachment, load, store)?);
++                        }
++                    }
++                    self.stands_in = true;
++                }
++            }
++        }
+         // Vulkan renders one sample count into every attachment of a pass
+         // (VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857).
+         let mut samples = vk::SampleCountFlags::empty();
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index cf31fda70ee58bb2ec2f2a092b0b6134dd9f6b4c..fb3f566f23f0f1959b6d019f3c44e9042661b2c4 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -2211,6 +2211,11 @@ fn begin(
+         };
+         s.barrier(vk::ImageLayout::UNDEFINED, to)
+     }));
++    away.extend(
++        pass.stand_ins()
++            .filter(|s| s.copy_in && s.plane_home != vk::ImageLayout::GENERAL)
++            .map(|s| s.plane_barrier(s.plane_home, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)),
++    );
+     let device = &core.device;
+     // Each attachment is in its home layout between commands, which the barrier moves to the
+     // layout the pass names.
+@@ -2223,14 +2228,14 @@ fn begin(
+     if !loads.is_empty() {
+         for s in &loads {
+             // SAFETY: the command buffer records outside any render pass and keeps the plane's
+-            // texture, which holds the stand-in, until it retires; the plane is in its home
+-            // layout, general, and the stand-in in the transfer destination layout; the region,
+-            // the render area, lies in both, which are of one format.
++            // texture, which holds the stand-in, until it retires; the plane is in its copy
++            // layout (general or transfer source) and the stand-in in the transfer destination
++            // layout; the region, the render area, lies in both, which are of one format.
+             unsafe {
+                 device.cmd_copy_image(
+                     command,
+                     s.plane,
+-                    vk::ImageLayout::GENERAL,
++                    s.plane_copy_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL),
+                     s.image,
+                     into(s),
+                     &[s.region(pass.reach, true)],
+@@ -2239,9 +2244,15 @@ fn begin(
+             core.counters.plane_copied(true, s.bytes(pass.reach));
+             building.wrote_memory();
+         }
+-        let moves: Vec<_> = (loads.iter())
++        let mut moves: Vec<_> = (loads.iter())
+             .map(|s| s.barrier(into(s), s.layout))
+             .collect();
++        moves.extend(
++            loads
++                .iter()
++                .filter(|s| s.plane_home != vk::ImageLayout::GENERAL)
++                .map(|s| s.plane_barrier(vk::ImageLayout::TRANSFER_SRC_OPTIMAL, s.plane_home)),
++        );
+         // SAFETY: as above; each stand-in is in the transfer destination layout.
+         unsafe {
+             device.cmd_pipeline_barrier2(
+@@ -8954,6 +8965,11 @@ impl RenderCommandEncoder {
+                 .filter(|s| s.copy_out)
+                 .map(|s| s.barrier(s.layout, out(s))),
+         );
++        back.extend(
++            (self.pass.stand_ins())
++                .filter(|s| s.copy_out && s.plane_home != vk::ImageLayout::GENERAL)
++                .map(|s| s.plane_barrier(s.plane_home, vk::ImageLayout::TRANSFER_DST_OPTIMAL)),
++        );
+         let device = &core.device;
+         if self.begun {
+             // SAFETY: the command buffer is inside the pass's rendering, which nothing else
+@@ -9016,24 +9032,39 @@ impl RenderCommandEncoder {
+         // Each stand-in the pass stores from copies its render area into the plane, after the
+         // barrier that moved it: a copy Metal does not make. The barrier that orders the copy
+         // before later commands is owed.
++        let mut plane_back = Vec::new();
+         for s in self.pass.stand_ins().filter(|s| s.copy_out) {
+             // SAFETY: the command buffer records outside any rendering and keeps the plane's
+             // texture, which holds the stand-in, until it retires; the stand-in is in the
+-            // transfer source layout and the plane in its home layout, general; the region, the
+-            // render area, lies in both, which are of one format.
++            // transfer source layout and the plane in its copy layout (general or transfer dest);
++            // the region, the render area, lies in both, which are of one format.
+             unsafe {
+                 device.cmd_copy_image(
+                     self.command,
+                     s.image,
+                     out(s),
+                     s.plane,
+-                    vk::ImageLayout::GENERAL,
++                    s.plane_copy_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL),
+                     &[s.region(self.pass.reach, false)],
+                 )
+             };
+             (core.counters).plane_copied(false, s.bytes(self.pass.reach));
+             building.wrote_memory();
+             building.owe_pass();
++            if s.plane_home != vk::ImageLayout::GENERAL {
++                plane_back.push(s.plane_barrier(vk::ImageLayout::TRANSFER_DST_OPTIMAL, s.plane_home));
++            }
++        }
++        if !plane_back.is_empty() {
++            // SAFETY: each plane just finished its transfer destination copy and returns home.
++            unsafe {
++                device.cmd_pipeline_barrier2(
++                    self.command,
++                    &vk::DependencyInfo::default().image_memory_barriers(&plane_back),
++                );
++            }
++            building.count(Metric::OtherBarriers);
++            building.count_by(Metric::HomeMoves, home_moves(&plane_back));
+         }
+         // Each two-plane RGB attachment the pass stores: the store draws its image of floats,
+         // home since the barrier above, which ordered the pass's writes before it, into its two
+diff --git a/crates/metal2vulkan-runtime/src/tests/memory.rs b/crates/metal2vulkan-runtime/src/tests/memory.rs
+index 3ae567c773ab9f413854fde506c494d4b6ca2504..9b2133e30e3c493858f3ec3396ac4a116ccae22e 100644
+--- a/crates/metal2vulkan-runtime/src/tests/memory.rs
++++ b/crates/metal2vulkan-runtime/src/tests/memory.rs
+@@ -3130,3 +3130,18 @@ mod on_device {
+         );
+     }
+ }
++
++
++#[test]
++fn xr10_narrow_env_parsing() {
++    use crate::texture::parse_xr10_narrow;
++    assert!(parse_xr10_narrow(None));
++    assert!(parse_xr10_narrow(Some("1")));
++    assert!(parse_xr10_narrow(Some("true")));
++    assert!(parse_xr10_narrow(Some("")));
++    assert!(!parse_xr10_narrow(Some("0")));
++    assert!(!parse_xr10_narrow(Some(" 0 ")));
++    assert!(!parse_xr10_narrow(Some("false")));
++    assert!(!parse_xr10_narrow(Some("FALSE")));
++    assert!(!parse_xr10_narrow(Some("off")));
++}
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..99b3929e7160d4e3e6ec9937c30c205b791958c5 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -3399,7 +3399,15 @@ impl Device {
+             usage: made_usage,
+             view_formats: plan.view_formats.clone(),
+             cube: plan.cube,
+-            stand_ins: None,
++            stand_ins: (core.separate_input_stores
++                && xr10_narrow()
++                && named.as_ref().is_some_and(|n| n.form == Form::InPlace)
++                && matches!(
++                    d.pixel_format,
++                    PixelFormat::RGB10A82PXR10 | PixelFormat::R8Unorm
++                )
++                && usage_taken(&d).contains(TextureUsage::RENDER_TARGET))
++            .then(Box::default),
+             first,
+             imported,
+             // Unmoved, it owes the uploads no move (`crate::alias`).
+@@ -4239,6 +4247,30 @@ pub(crate) fn slices(d: &TextureDescriptor) -> u32 {
+ /// counted copy, why ([`OverCause`]). Where it lies in place in a block of the runtime's own,
+ /// whether its linear image takes the colour attachment usage for a pass's resolves
+ /// (`Plan::linear_resolves`).
++pub(crate) fn parse_xr10_narrow(raw: Option<&str>) -> bool {
++    match raw.map(str::trim) {
++        Some("0") | Some("false") | Some("FALSE") | Some("no") | Some("off") => false,
++        _ => true,
++    }
++}
++
++/// Whether per-pass narrowing for renderable two-plane XR10 targets on Adreno (`PERF-01`) is
++/// enabled. Controlled by `M2V_XR10_NARROW` (default enabled; set to `0` to revert to full-device
++/// `OverCause::LinearFeatures` optimal copies).
++pub(crate) fn xr10_narrow() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| {
++        let raw = std::env::var("M2V_XR10_NARROW").ok();
++        let enabled = parse_xr10_narrow(raw.as_deref());
++        eprintln!(
++            "m2v: xr10 narrow = {} (M2V_XR10_NARROW={})",
++            if enabled { "enabled" } else { "disabled" },
++            raw.as_deref().unwrap_or("<default>")
++        );
++        enabled
++    })
++}
++
+ fn check_over(
+     core: &Core,
+     d: &TextureDescriptor,
+@@ -4251,9 +4283,12 @@ fn check_over(
+     // Qualcomm's proprietary Adreno driver corrupts linear two-plane XR10 render targets across
+     // GMEM bins (repeating 768x576 bins and 32 px stripes below y = 1024) when rendered in a
+     // two-subpass own-inputs pass alongside memoryless attachments (e.g. App Library and Today
+-    // View scroll-edge blur on Adreno 840). Keep renderable RGB10A8_2P_XR10 targets in optimal
+-    // tiling.
++    // View scroll-edge blur on Adreno 840). When M2V_XR10_NARROW is enabled (default), keep
++    // renderable RGB10A8_2P_XR10 targets in-place linear and attach per-pass optimal StandIns
++    // only on own-inputs/memoryless passes (pass.rs); set M2V_XR10_NARROW=0 for legacy full-device
++    // optimal copies.
+     if core.separate_input_stores
++        && !xr10_narrow()
+         && d.pixel_format == PixelFormat::RGB10A82PXR10
+         && usage_taken(d).contains(TextureUsage::RENDER_TARGET)
+     {
+@@ -10555,6 +10590,12 @@ pub(crate) trait TextureObject {
+     /// as [`Device::new_texture`] makes it; [`Gap::RenderPass`] of [`RenderPassKind::TextureType`]
+     /// where that render target's image is of another format than the attachment's;
+     /// [`Error::Vulkan`] where its image or view cannot be made.
++    fn has_stand_ins(&self) -> bool {
++        self.object()
++            .image_of()
++            .is_some_and(|image| image.stand_ins.is_some())
++    }
++
+     fn stand_in(&self, a: &Attachment) -> Result<(vk::ImageView, vk::Image), Error> {
+         let object = self.object();
+         let stand_ins = (object.image_of())
+@@ -10747,7 +10788,7 @@ pub(crate) trait TextureObject {
+             format,
+             word,
+             samples: vk::SampleCountFlags::from_raw(d.sample_count),
+-            linear: image.stand_ins.is_some(),
++            linear: image.stand_ins.is_some() && matches!(image._under, Some(Under::Surface { .. })),
+             view_usage: usage.unwrap_or(image.usage),
+         })
+     }
+@@ -12284,6 +12325,7 @@ impl Buffer {
+             ..*d
+         };
+         let alpha_unplaced = if device.core().separate_input_stores
++            && !xr10_narrow()
+             && uses.contains(TextureUsage::RENDER_TARGET)
+         {
+             Unplaced::Optimal
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index ea157c169faf6c3ea61ee4613ac9788d04843482..0043d530c4c9cce444d78f2e888492f77833940a 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2717;
++pub const RUNTIME_VERSION: u32 = 2718;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

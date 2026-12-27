@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=8D=83=E7=94=9F?= <qiansheng@ciallobook-pro.local>
+Date: Sun, 27 Dec 2026 18:26:19 +0800
+Subject: [PATCH] rt_platform: per-swapchain WSI lock on Android
+ (M2V_WSI_PER_SWAPCHAIN) and surface_pages phase timers
+
+On Android, each ANativeWindow swapchain has an independent BufferQueue and
+vkQueuePresentKHR can block 10-39 ms on Adreno 840. Give each RtSwapchain its
+own WSI mutex on Android (gated by M2V_WSI_PER_SWAPCHAIN, default 1 on Android
+and 0 elsewhere to preserve the NVIDIA Wayland multi-window workaround) so a
+slow present on one display never stalls another display's acquire/resize.
+
+Also add per-phase timing counters in start_surface_pages (wait-copies-ns,
+hold-ns, carry-out-ns) to attribute tail latency spikes.
+
+Upstream-Status: Inappropriate [FoldDroid specific]
+---
+ .../src/rt_platform/swapchain.rs              | 49 ++++++++++++++++---
+ crates/reims-vgpu/src/graphics.rs             | 15 ++++++
+ 2 files changed, 56 insertions(+), 8 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
+index cee20d0f162a7774321afc7684c792db4a24405e..7c503dae2c1b769765e7bbf4383396367f01a90a 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
+@@ -136,7 +136,7 @@ use metal2vulkan_runtime as rt;
+ use crate::core::long_waits;
+ use crate::core::platform::Handle as _;
+ use crate::core::platform::os::Clock as _;
+-use crate::core::sync::MutexGuard;
++use crate::core::sync::{Mutex, MutexGuard};
+ use crate::core::trace;
+ use crate::swapchain::{
+     Acquired, COLOR_SPACE, END_WAIT_NS, Early, FIFO_IMAGES, Fences, Frame, MAILBOX_IMAGES,
+@@ -156,10 +156,39 @@ use super::window_times;
+ /// The log target.
+ const TARGET: &str = "reims_vgpu_vulkan::rt_swapchain";
+ 
+-/// Acquires [`WSI`] while recording contention metrics by call site.
+-fn lock_wsi(site_ns_code: &'static str) -> MutexGuard<'static, ()> {
++/// Whether each swapchain uses its own WSI lock instead of the process-wide [`WSI`] mutex
++/// (`PERF-05`). Defaults to enabled on Android (where each `ANativeWindow` swapchain has its own
++/// independent BufferQueue and `vkQueuePresentKHR` can block 10-39 ms), and disabled elsewhere
++/// (preserving the NVIDIA Wayland multi-window workaround). Override via `M2V_WSI_PER_SWAPCHAIN=0/1`.
++fn wsi_per_swapchain() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| {
++        let default = cfg!(target_os = "android");
++        let raw = std::env::var("M2V_WSI_PER_SWAPCHAIN").ok();
++        let enabled = match raw.as_deref().map(str::trim) {
++            Some("0") | Some("false") | Some("FALSE") | Some("off") => false,
++            Some("1") | Some("true") | Some("TRUE") | Some("on") => true,
++            _ => default,
++        };
++        tracing::info!(
++            target: TARGET,
++            "wsi per-swapchain lock = {} (M2V_WSI_PER_SWAPCHAIN={})",
++            if enabled { "enabled" } else { "disabled" },
++            raw.as_deref().unwrap_or("<default>")
++        );
++        enabled
++    })
++}
++
++/// Acquires the swapchain's WSI lock (per-swapchain when [`wsi_per_swapchain`] is enabled, else
++/// process-wide [`WSI`]) while recording contention metrics by call site.
++fn lock_wsi<'a>(local: &'a Mutex<()>, site_ns_code: &'static str) -> MutexGuard<'a, ()> {
+     let began = std::time::Instant::now();
+-    let guard = WSI.lock();
++    let guard = if wsi_per_swapchain() {
++        local.lock()
++    } else {
++        WSI.lock()
++    };
+     let wait_ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+     crate::answer::count_kind("rt-wsi-lock-calls");
+     crate::answer::count_kind_by("rt-wsi-wait-ns", wait_ns);
+@@ -361,6 +390,8 @@ pub struct RtSwapchain {
+     chain: Option<Chain>,
+     /// Swapchains retired, kept until nothing uses them.
+     retired: Vec<Chain>,
++    /// Per-swapchain WSI lock used on Android when [`wsi_per_swapchain`] is enabled (`PERF-05`).
++    wsi: std::sync::Arc<Mutex<()>>,
+     /// The presents made, and the newest known complete.
+     presents: Presents,
+     /// The presents' fences, where the device has present fences.
+@@ -496,6 +527,7 @@ impl RtSwapchain {
+             fence,
+             chain: None,
+             retired: Vec::new(),
++            wsi: std::sync::Arc::new(Mutex::new(())),
+             presents: Presents::default(),
+             fences,
+             stale: false,
+@@ -672,7 +704,7 @@ impl RtSwapchain {
+         let taken = take_image(
+             |timeout| {
+                 let asked = trace::on().then(trace::now);
+-                let wsi = lock_wsi("rt-wsi-wait-acquire-ns");
++                let wsi = lock_wsi(&self.wsi, "rt-wsi-wait-acquire-ns");
+                 let timed = asked.is_some() || counted;
+                 let locked = timed.then(trace::now);
+                 // SAFETY: the swapchain and fence are live, and the fence unsignalled with nothing
+@@ -1008,7 +1040,7 @@ impl RtSwapchain {
+         };
+         let asked = scheduling.map(|_| trace::now());
+         let began = long_waits::begin();
+-        let wsi = lock_wsi("rt-wsi-wait-present-ns");
++        let wsi = lock_wsi(&self.wsi, "rt-wsi-wait-present-ns");
+         let locking = counted.then(trace::now);
+         let presented = self.device.rt().with_present_queue(present);
+         let returned = scheduling.map(|_| trace::now());
+@@ -1360,7 +1392,7 @@ impl RtSwapchain {
+ 
+     /// Destroys `chain`: its textures first, then its semaphores and the swapchain.
+     fn destroy(&self, chain: Chain) {
+-        let _wsi = lock_wsi("rt-wsi-wait-destroy-ns");
++        let _wsi = lock_wsi(&self.wsi, "rt-wsi-wait-destroy-ns");
+         let Chain { raw, images, .. } = chain;
+         let semaphores: Vec<vk::Semaphore> = images.iter().map(|i| i.ready).collect();
+         drop(images);
+@@ -1379,7 +1411,8 @@ impl RtSwapchain {
+     /// A swapchain for a window of `size` pixels, passing `old` as its `oldSwapchain`, its images
+     /// rt's drawable textures (the module doc). A refusal for a lost surface marks it lost.
+     fn make(&mut self, size: (u64, u64), old: vk::SwapchainKHR) -> Result<Chain, Unmade> {
+-        let _wsi = lock_wsi("rt-wsi-wait-make-ns");
++        let wsi_lock = std::sync::Arc::clone(&self.wsi);
++        let _wsi = lock_wsi(&wsi_lock, "rt-wsi-wait-make-ns");
+         // SAFETY: the surface and physical device are live, of one instance.
+         let caps = unsafe {
+             self.surface_api
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 1c7cb0fca3ceab08165f150191574e92b53d608e..8029c82c7dc66168e091656ba59bbfa222a3bcc5 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -5075,10 +5075,16 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+             // land over what the new block's buffers write. Wait on the surface worker rather than
+             // stalling ring 0 for unrelated contexts; runs before `reset_gate` so a reset cannot
+             // wait on this wait.
++            let t_wait = std::time::Instant::now();
+             (me.decoder()).wait_copies_into(block, &runs);
++            reims_vgpu_vulkan::answer::count_kind_by(
++                "rt-surface-pages-wait-copies-ns",
++                u64::try_from(t_wait.elapsed().as_nanos()).unwrap_or(u64::MAX),
++            );
+             // Where an import may write its pages, after the GPU work that may write them through an
+             // earlier one, which is held off until the view is made (`decode::surface_pages`, "An
+             // import over pages imported already"); outside the reset gate too.
++            let t_hold = std::time::Instant::now();
+             let held = (me.imports_write)
+                 .then(|| me.decoder().imports_anew(&pages, &runs, flags))
+                 .flatten()
+@@ -5086,11 +5092,20 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+                     let contexts = me.hold_importers(&over);
+                     (contexts, me.decoder().hold_surface_writers(&over))
+                 });
++            reims_vgpu_vulkan::answer::count_kind_by(
++                "rt-surface-pages-hold-ns",
++                u64::try_from(t_hold.elapsed().as_nanos()).unwrap_or(u64::MAX),
++            );
+             let wants_address = answer.wants_address();
+             let (status, at, answer) = {
+                 let _carried = me.reset_gate.read_recursive();
++                let t_carry = std::time::Instant::now();
+                 let status = (me.decoder())
+                     .carry_out_surface_pages(&me.device, &pages, &runs, flags, layout, &settle);
++                reims_vgpu_vulkan::answer::count_kind_by(
++                    "rt-surface-pages-carry-out-ns",
++                    u64::try_from(t_carry.elapsed().as_nanos()).unwrap_or(u64::MAX),
++                );
+                 // Where the guest took IMPORT_ADDRESSES_LATER, answered now, with no address,
+                 // before the view is made and given one after it.
+                 let answer = match status {

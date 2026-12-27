@@ -54,3 +54,4 @@ gpu-resolve-real-host-VkDeviceAddress-for-unpinned-b.patch
 graphics-the-precompile-replay-s-marker-covers-its-l.patch
 guest-reclaim-idle-queue-buffers-on-region-exhaustio.patch
 rt_platform-expose-LinearFeatures-color-alpha-metric.patch
+rt_platform-per-swapchain-WSI-lock-on-Android-M2V_WS.patch
