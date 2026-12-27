@@ -292,7 +292,7 @@ final class Kernel {
             cmd.add("0");
         }
         if (device == Device.DUO) {
-            // Z Fold 8 native-aspect outer (1398x2208@460) and inner (2154x2853@460) panels;
+            // vivo X Fold5 native-aspect outer (1398x3279@460) and inner (2532x2853@460) panels;
             // explicit --panel / --panel2 in ikernel.args still win.
             if (!extra.contains("--panel")) {
                 cmd.add("--panel");

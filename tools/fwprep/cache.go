@@ -1046,46 +1046,45 @@ var duoCodePatches = []codePatch{
 	// cameracaptured never compiles unused Apple-ISP VideoProcessor pipelines at boot.
 	{addr: 0x1B074E658, sum: "0c5825e6a2d28ff5a0950f788d54e955d6352bf5541c68fdc7a337a6100639c0",
 		words: []uint32{0xD503201F}, keep: true},
-	// Samsung Galaxy Z Fold 8 native-aspect Duo outer panel at crisp 3x (466x736 pt = 1398x2208
-	// @460 ppi, ratio 0.63315 vs physical 0.63286): update the 4 outer CGSize table entries in
-	// SpringBoardServices and CoverSheetKit (466x678 -> 466x736) so SpringBoardHome (screenType
-	// 31), CoverSheet, and SystemStatusUI (AxisAlignableSplitV68Cover reads _SBSCurrentCoverDisplaySize
-	// width * 3 = 1398 dynamically) keep the native Duo 4-column + vertical Dock layout with zero
-	// stretching and zero black bars.
+	// vivo X Fold5 native-aspect Duo outer panel at crisp 3x (466x1093 pt = 1398x3279 @460 ppi,
+	// ratio 0.42635 vs physical 1172x2748 0.42649, 0.033% error): update the 4 outer CGSize table
+	// entries in SpringBoardServices and CoverSheetKit (466x678 -> 466x1093) so SpringBoardHome
+	// (screenType 31), CoverSheet, and SystemStatusUI (AxisAlignableSplitV68Cover reads
+	// _SBSCurrentCoverDisplaySize width * 3 = 1398 dynamically) keep the native Duo 4-column +
+	// vertical Dock layout with zero stretching and zero black bars on the 21.1:9 cover screen.
 	//
-	// Samsung Galaxy Z Fold 8 native-aspect Duo inner panel at crisp 3x (718x951 pt = 2154x2853
-	// @460 ppi, landscape 951x718 pt, ratio 1.32451 vs physical 1.32468, 0.012% error): paired
-	// with kernel/iokit.cpp syncing dispsec's canvas-width/canvas-height to panel2 (2154x2853) so
+	// vivo X Fold5 native-aspect Duo inner panel at crisp 3x (844x951 pt = 2532x2853 @460 ppi,
+	// landscape 951x844 pt, ratio 1.12678 vs physical 2480x2200 1.12727, 0.044% error): paired
+	// with kernel/iokit.cpp syncing dispsec's canvas-width/canvas-height to panel2 (2532x2853) so
 	// IOMobileFramebufferGetCanvasSizes and IOMFBDisplay::set_physical_and_canvas_sizes() report
-	// bounds (718, 951) matching patched _SBDisplayMetrics (0x199E64338) and _SBHScreenTypeLookupCommon
+	// bounds (844, 951) matching patched _SBDisplayMetrics (0x199E64338) and _SBHScreenTypeLookupCommon
 	// returns screenType 32 (native 8-column Duo Home Screen + right-side vertical Dock).
-	// Upgraders from duo-12 already have the 4 outer words matching p.words and stock inner bytes.
 	{addr: 0x199E64318, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
-		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
+		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40911400}, keep: true},
 	{addr: 0x199E64348, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
-		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
+		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40911400}, keep: true},
 	{addr: 0x1B39ACCE8, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
-		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
+		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40911400}, keep: true},
 	{addr: 0x1B39ACD08, sum: "c3addd3222a531d8317cc08e53384619fe60b9ed43e4c3ea1fb58b7ceb0dd7c1",
-		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40870000}, keep: true},
+		words: []uint32{0x00000000, 0x407D2000, 0x00000000, 0x40911400}, keep: true},
 	{addr: 0x199E64338, sum: "0163dc16061131602998aeab425e199275c8546274cb939ea2ed8261c828a071",
-		words: []uint32{0x00000000, 0x40867000, 0x00000000, 0x408DB800}, keep: true},
+		words: []uint32{0x00000000, 0x408A6000, 0x00000000, 0x408DB800}, keep: true},
 	{addr: 0x199E64358, sum: "0163dc16061131602998aeab425e199275c8546274cb939ea2ed8261c828a071",
-		words: []uint32{0x00000000, 0x40867000, 0x00000000, 0x408DB800}, keep: true},
+		words: []uint32{0x00000000, 0x408A6000, 0x00000000, 0x408DB800}, keep: true},
 	{addr: 0x1B39ACBA8, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x408A6000}, keep: true},
 	{addr: 0x1B39ACCF8, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x408A6000}, keep: true},
 	{addr: 0x1B39ACD18, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x408A6000}, keep: true},
 	{addr: 0x225C068D0, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x408A6000}, keep: true},
 	{addr: 0x225C06928, sum: "a72964374eac7658a37cbab611edc8eb5479986333181a7057f2c979f75db89c",
-		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x40867000}, keep: true},
+		words: []uint32{0x00000000, 0x408DB800, 0x00000000, 0x408A6000}, keep: true},
 	{addr: 0x225C07A68, sum: "402592535347794ce00750852a04156df2158077e07c632d5cfdfa98c94fa2e4",
-		words: []uint32{0x00000000, 0x40867000}, keep: true},
+		words: []uint32{0x00000000, 0x408A6000}, keep: true},
 	{addr: 0x2248ABD90, sum: "cd2cba8f40a3dad2dfa84982dddf20db58cf80242debdbe2080d98fb99c864e8",
-		words: []uint32{0x00000000, 0x40A0D400}, keep: true},
+		words: []uint32{0x00000000, 0x40A3C800}, keep: true},
 }
 
 // macOS 27.2.1 (26B131, MacBookAir10,1).
@@ -1708,7 +1707,7 @@ func patchCache(dir string) error {
 const (
 	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
 	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint
-	duoCachePatchVersion   = "duo-13\n"   // an iPhone Duo's (arm64e_x1 cache): 1: the phone-11 list; 2: phone 12-14 too; 11: add Z Fold 8 native-aspect inner panel (718x951 = 2154x2853 @3x, 9 inner sites keeping 951 pt landscape width intact) alongside outer 466x736 (1398x2208); 10: outer-only 466x736; 9: rolled back v2.3 11-site edit; 7: skip cameracaptured ISP shader prewarm at 0x1B074E658 with keep:true; 6: probe ISP call sites at retPC-4 and fix export trie flags/bounds; 5: probe ISP calls; 4: save the prewarm diagnostic; 3: skip cameracaptured ISP shader prewarm where its call is located by name (prewarm.go; the phone's is phone-9, by address)
+	duoCachePatchVersion   = "duo-xfold5-1\n"   // an iPhone Duo's (arm64e_x1 cache): 1: the phone-11 list; 2: phone 12-14 too; 11: add Z Fold 8 native-aspect inner panel (718x951 = 2154x2853 @3x, 9 inner sites keeping 951 pt landscape width intact) alongside outer 466x736 (1398x2208); 10: outer-only 466x736; 9: rolled back v2.3 11-site edit; 7: skip cameracaptured ISP shader prewarm at 0x1B074E658 with keep:true; 6: probe ISP call sites at retPC-4 and fix export trie flags/bounds; 5: probe ISP calls; 4: save the prewarm diagnostic; 3: skip cameracaptured ISP shader prewarm where its call is located by name (prewarm.go; the phone's is phone-9, by address)
 )
 
 func refreshCachePatches(root string) error {

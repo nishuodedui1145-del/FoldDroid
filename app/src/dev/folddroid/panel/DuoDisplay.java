@@ -7,17 +7,17 @@ import android.util.DisplayMetrics;
 import android.view.Display;
 
 /**
- * The iPhone Duo's two panels (the device tree's display0 and display1) on a Galaxy Z Fold 8:
- * both panels take the Z Fold 8's native aspect at crisp 460 ppi (@3x): outer 1398 x 2208
- * (466 x 736 pt, ratio 0.63315 vs physical 0.63286) and inner 2154 x 2853 (718 x 951 pt,
- * landscape 951 x 718 pt, ratio 1.32451 vs physical 1.32468), keeping the Duo's 466 pt outer
- * width and 951 pt inner landscape width so Home Screen, vertical Dock, and status bar layouts
- * stay intact (matching fwprep's duo-11). iOS has both from boot on (fwprep's identity) and moves
- * to the one the hinge says (MainActivity tells it the foldable's hinge and screen in use,
- * DuoHinge), as the Duo does.
+ * The iPhone Duo's two panels (the device tree's display0 and display1) on a vivo X Fold5:
+ * both panels take the vivo X Fold5's native aspect at crisp 460 ppi (@3x): outer 1398 x 3279
+ * (466 x 1093 pt, ratio 0.42635 vs physical 1172x2748 0.42649, 0.033% error) and inner
+ * 2532 x 2853 (844 x 951 pt, landscape 951 x 844 pt, ratio 1.12678 vs physical 2480x2200
+ * 1.12727, 0.044% error), keeping the Duo's 466 pt outer width and 951 pt inner landscape width
+ * so Home Screen, vertical Dock, and status bar layouts stay intact (matching fwprep's
+ * duo-xfold5-1). iOS has both from boot on (fwprep's identity) and moves to the one the hinge
+ * says (MainActivity tells it the foldable's hinge and screen in use, DuoHinge), as the Duo does.
  */
 final class DuoDisplay {
-    static final int[] OUTER = {1398, 2208}, INNER = {2154, 2853};
+    static final int[] OUTER = {1398, 3279}, INNER = {2532, 2853};
     static final String LOCK_LANDSCAPE = "duo-lock-landscape";
     static final String FILL_SCREEN = "duo-fill-screen";
     private DuoDisplay() {}

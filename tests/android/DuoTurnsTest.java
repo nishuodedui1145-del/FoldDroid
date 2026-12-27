@@ -13,6 +13,8 @@ public final class DuoTurnsTest {
         if (DuoTurns.unfoldedScreen(1080, 422f, 420)) throw new AssertionError("Pixel 10 Pro Fold, folded");
         if (!DuoTurns.unfoldedScreen(1848, 404.2f, 420)) throw new AssertionError("Galaxy Z Fold 8, unfolded");
         if (DuoTurns.unfoldedScreen(1248, 428.2f, 420)) throw new AssertionError("Galaxy Z Fold 8, folded");
+        if (!DuoTurns.unfoldedScreen(2200, 413f, 420)) throw new AssertionError("vivo X Fold5, unfolded");
+        if (DuoTurns.unfoldedScreen(1172, 457f, 480)) throw new AssertionError("vivo X Fold5, folded");
         // Without pixels an inch, the device's own density. The density Android's display size
         // sets is no input: at a logical 480 dpi the Xiaomi 18 Fold's unfolded screen would be
         // 557 points, under the 567.5 between the panels, and taken for the folded one.
@@ -31,11 +33,13 @@ public final class DuoTurnsTest {
         // landscape (PanelView counts that as a quarter turn), and they are held so.
         int pixelFold = DuoTurns.bookTurns(2208 / 380f, 1840 / 380f, 2092 / 408f);
         int zFold8 = DuoTurns.bookTurns(2448 / 404.2f, 1848 / 404.2f, 1972 / 428.2f);
+        int vivoXFold5 = DuoTurns.bookTurns(2200 / 413f, 2480 / 413f, 2748 / 457f);  // vivo X Fold5
         if (xiaomi18 != 3) throw new AssertionError("Xiaomi 18 Fold: " + xiaomi18);
         if (mixFold4 != 0) throw new AssertionError("MIX Fold 4: " + mixFold4);
         if (pixel10 != 0) throw new AssertionError("Pixel 10 Pro Fold: " + pixel10);
         if (pixelFold != 1) throw new AssertionError("Pixel Fold: " + pixelFold);
         if (zFold8 != 1) throw new AssertionError("Galaxy Z Fold 8: " + zFold8);
+        if (vivoXFold5 != 0) throw new AssertionError("vivo X Fold5: " + vivoXFold5);
 
         // The folded screen not seen yet: the unfolded one's shape says the same.
         if (DuoTurns.bookTurns(1672, 2364, 0) != xiaomi18) throw new AssertionError("Xiaomi 18, unseen");
@@ -43,6 +47,7 @@ public final class DuoTurnsTest {
         if (DuoTurns.bookTurns(2076, 2152, 0) != pixel10) throw new AssertionError("Pixel 10 Pro, unseen");
         if (DuoTurns.bookTurns(2208, 1840, 0) != pixelFold) throw new AssertionError("Pixel Fold, unseen");
         if (DuoTurns.bookTurns(2448, 1848, 0) != zFold8) throw new AssertionError("Galaxy Z Fold 8, unseen");
+        if (DuoTurns.bookTurns(2200, 2480, 0) != vivoXFold5) throw new AssertionError("vivo X Fold5, unseen");
 
         for (int q = 0; q < 4; q++) {
             // The outer panel on the folded screen: the screen's own turns.
@@ -67,7 +72,7 @@ public final class DuoTurnsTest {
 
         // Fixed landscape preference: reverse landscape for bookTurns==3 (Xiaomi 18 Fold), normal otherwise.
         if (!DuoTurns.prefersReverseLandscape(xiaomi18)) throw new AssertionError("Xiaomi 18 reverse landscape");
-        for (int book : new int[]{mixFold4, pixel10, pixelFold, zFold8}) {
+        for (int book : new int[]{mixFold4, pixel10, pixelFold, zFold8, vivoXFold5}) {
             if (DuoTurns.prefersReverseLandscape(book))
                 throw new AssertionError("unexpected reverse landscape for book=" + book);
         }
