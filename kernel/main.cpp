@@ -243,6 +243,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--home-cores")) home_placement = true;
     else if (!strcmp(argv[i], "--adaptive-phase")) iokit::g_adaptive_phase = true;
     else if (!strcmp(argv[i], "--no-frame-pace")) iokit::g_frame_pace = false;
+    else if (!strcmp(argv[i], "--frame-pace")) iokit::g_frame_pace = true;
     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
     else if (!strcmp(argv[i], "--gpu-only") && i + 1 < argc) gpu::allow_only(argv[++i]);

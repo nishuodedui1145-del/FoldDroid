@@ -882,6 +882,10 @@ final class Gpu {
         int limit = RefreshMode.current(c).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
+        // Default to immediate presentation on GPU boots so FramePace's asymmetric
+        // step-down hysteresis does not latch 120 Hz down to 60 Hz (or 60 Hz to 30 Hz).
+        // Users can still re-enable it via --frame-pace in ikernel.args.
+        o.add("--no-frame-pace");
         return o;
     }
 

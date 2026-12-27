@@ -884,6 +884,17 @@ void test_small_pcore_topologies_stay_unpinned() {
     check(joined(fake.affinities[core]) == "0,1,2,3,4,5,6,7",
           "disabling core-only restores pinned core thread affinity");
   }
+
+  // All-big-core 2+6 SoC (e.g. SM8850: 6x 3.63 GHz + 2x 4.74 GHz) stays unpinned by default,
+  // and pins core-only when force_core_only=true (IDROID_GPU_CORE_PIN=1).
+  const std::vector<GpuPolicy> sm8850 = {{3628800, {0, 1, 2, 3, 4, 5}}, {4742400, {6, 7}}};
+  GpuPlan sm8850_default = gpu_plan(sm8850, {0, 1, 2, 3, 4, 5, 6, 7});
+  check(!sm8850_default.has_p_cores && !sm8850_default.pin_core_only,
+        "SM8850 all-big-core 2+6 stays unpinned by default");
+  GpuPlan sm8850_forced = gpu_plan(sm8850, {0, 1, 2, 3, 4, 5, 6, 7}, true, true);
+  check(sm8850_forced.has_p_cores && sm8850_forced.pin_core_only &&
+            joined(sm8850_forced.cpus) == "6,7",
+        "SM8850 all-big-core 2+6 pins core-only when forced");
 }
 
 void test_staged_cpu_recovery_while_unpinned() {
