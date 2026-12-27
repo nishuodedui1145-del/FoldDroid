@@ -766,9 +766,24 @@ final class Gpu {
         b.environment().put("MESA_SHADER_CACHE_DIR", mesaCache.getPath());
         b.environment().put("MESA_SHADER_CACHE_MAX_SIZE", "512M");
         if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
+        else if (isLargeRamDevice()) b.environment().put("M2V_IDLE_LONG_MIB", "512");
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         b.environment().put(ShaderPrecompile.ENV, ShaderPrecompile.dir(dir).getPath());
         return b.start();
+    }
+
+    /** Returns true when host RAM is >= 10 GiB (e.g. 12 GB foldables) for a wider idle long pool. */
+    private static boolean isLargeRamDevice() {
+        try {
+            for (String line : Files.readAllLines(new File("/proc/meminfo").toPath(), StandardCharsets.UTF_8)) {
+                if (line.startsWith("MemTotal:")) {
+                    String[] parts = line.trim().split("\\s+");
+                    return parts.length >= 2 && Long.parseLong(parts[1]) >= 10L * 1024 * 1024;
+                }
+            }
+        } catch (IOException | NumberFormatException ignored) {
+        }
+        return false;
     }
 
     /**

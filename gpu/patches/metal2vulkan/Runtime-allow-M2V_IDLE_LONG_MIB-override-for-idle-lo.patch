@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=8D=83=E7=94=9F?= <qiansheng@ciallobook-pro.local>
+Date: Sun, 27 Dec 2026 12:51:57 +0800
+Subject: [PATCH] Runtime: allow M2V_IDLE_LONG_MIB override for idle long
+ allocation bound
+
+---
+ crates/metal2vulkan-runtime/src/memory.rs | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index c472fae4a04dfebfb95ff83e0284c44b1206930e..a4dbafd2a9abe57f1b604eba904d01d7038a5d80 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -112,6 +112,19 @@ pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
+ /// sixteen units.
+ pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
+ 
++/// Runtime override for [`IDLE_LONG_BYTES`] via `M2V_IDLE_LONG_MIB` (clamped to 64..=1024 MiB)
++/// so high-RAM devices can retain idle long allocations without OverBound eviction churn.
++fn idle_long_bytes() -> u64 {
++    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    *LIMIT.get_or_init(|| {
++        std::env::var("M2V_IDLE_LONG_MIB")
++            .ok()
++            .and_then(|v| v.trim().parse::<u64>().ok())
++            .map(|mib| mib.clamp(64, 1024) << 20)
++            .unwrap_or(IDLE_LONG_BYTES)
++    })
++}
++
+ /// How soon the block-maker thread reads again a sparse bind that an imported block given back
+ /// waits for ([`bound`]), or the submission that settles an import of host memory given back
+ /// ([`crate::settle`]): either completes with no retirement round to wake the thread where no
+@@ -3578,7 +3591,7 @@ impl State {
+             allocation.live == 0 && !allocation.retiring && !allocation.unit()
+         });
+         let bytes: u64 = idle_long.clone().map(|allocation| allocation.len).sum();
+-        if bytes <= IDLE_LONG_BYTES {
++        if bytes <= idle_long_bytes() {
+             return None;
+         }
+         let age =
