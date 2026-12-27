@@ -1349,6 +1349,9 @@ void test_lazy_eventfd_and_persistent_epoll() {
 
 int main() {
   alarm(30);
+  // Raise guest_hi for this host-only test so stack-allocated EVFILT_MACHPORT / data_out
+  // buffers satisfy kernel/kevent.cpp's vm::range_in_guest() guard.
+  idroid::vm::g_guest_hi = UINT64_MAX;
   idroid::kevent::test_large_sparse_and_truncation();
   idroid::kevent::test_flags_and_mutations();
   idroid::kevent::test_workq_and_workloop();
