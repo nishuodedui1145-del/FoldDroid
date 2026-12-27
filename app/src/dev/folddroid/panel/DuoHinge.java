@@ -41,12 +41,10 @@ final class DuoHinge implements SensorEventListener {
     private static final long SETTLE_CLOSE_MS = 260L, SETTLE_OPEN_MS = 280L;
     private static final long FLEX_RECOVER_MS = 1800L, SETTLE_FALLBACK_MS = 240L;
     private static final float CLOSE_START_TO = 110f, OPEN_START_TO = 56f;
-    /** Continuous logcat smoother: 120 Hz velocity-extrapolated low-pass filter constants. */
-    private static final float SMOOTH_TAU_SEC = 0.022f;
-    private static final float SMOOTH_MAX_LEAD_SEC = 0.045f;
-    private static final float SMOOTH_MAX_VEL_DPS = 360f;
-    private static final float SMOOTH_EPS_DEG = 0.25f;
-    private static final long SMOOTH_IDLE_SETTLE_MS = 80L;
+    /** Continuous logcat smoother: overshoot-free 120 Hz exponential low-pass filter. */
+    private static final float SMOOTH_TAU_SEC = 0.016f;
+    private static final float SMOOTH_EPS_DEG = 0.20f;
+    private static final long SMOOTH_IDLE_SETTLE_MS = 40L;
 
     private final Context context;
     private final SensorManager manager;
@@ -112,11 +110,9 @@ final class DuoHinge implements SensorEventListener {
 
             long nowMs = SystemClock.uptimeMillis();
             long elapsedMs = Math.max(0L, nowMs - lastSampleUptimeMs);
-            float leadSec = Math.min(elapsedMs * 0.001f, SMOOTH_MAX_LEAD_SEC);
-            float predicted = clampAngle(targetAngle + velDegPerSec * leadSec);
-
+            // Pure exponential tracking toward targetAngle: zero overshoot / zero rubber-band bounce on hover.
             float alpha = 1f - (float) Math.exp(-dtSec / SMOOTH_TAU_SEC);
-            smoothAngle = clampAngle(smoothAngle + (predicted - smoothAngle) * alpha);
+            smoothAngle = clampAngle(smoothAngle + (targetAngle - smoothAngle) * alpha);
 
             boolean settled = Math.abs(smoothAngle - targetAngle) < SMOOTH_EPS_DEG
                     && elapsedMs >= SMOOTH_IDLE_SETTLE_MS;
@@ -197,6 +193,13 @@ final class DuoHinge implements SensorEventListener {
         manager = c.getSystemService(SensorManager.class);
         sensor = manager != null && Build.VERSION.SDK_INT >= 30 ? manager.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE) : null;
         samsungLog = SamsungHingeLog.isSamsungDevice() ? new SamsungHingeLog(c, samsungCallback) : null;
+        if (samsungLog != null) {
+            // Samsung Z Fold switches outer->inner around ~30-35 deg and inner->outer around ~15-20 deg.
+            opensAt = 35f;
+            closesAt = 18f;
+            activeOuterAnchor = opensAt;
+            activeInnerAnchor = closesAt;
+        }
     }
 
     private static float clampAngle(float d) {
@@ -286,17 +289,8 @@ final class DuoHinge implements SensorEventListener {
             continuous = true;
             cancelQuantized();
         }
+        if (tsNs > 0L && lastSampleTsNs > 0L && tsNs < lastSampleTsNs) return;
         long nowMs = SystemClock.uptimeMillis();
-        if (targetAngle >= 0f && lastSampleTsNs > 0L && tsNs > lastSampleTsNs) {
-            long dtNs = tsNs - lastSampleTsNs;
-            if (dtNs >= 5_000_000L && dtNs <= 250_000_000L) {
-                float dtSec = dtNs * 1e-9f;
-                float rawVel = (deg - targetAngle) / dtSec;
-                velDegPerSec = Math.max(-SMOOTH_MAX_VEL_DPS, Math.min(SMOOTH_MAX_VEL_DPS, rawVel));
-            } else if (dtNs > 250_000_000L) {
-                velDegPerSec = 0f;
-            }
-        }
         targetAngle = deg;
         lastSampleTsNs = tsNs;
         lastSampleUptimeMs = nowMs;
@@ -314,9 +308,14 @@ final class DuoHinge implements SensorEventListener {
     private void onSamsungDeviceMode(int mode) {
         if (mode == 1) {
             // Hall-effect shut: drive a crisp fast close to 0 deg immediately.
-            if (logContinuous) {
+            if (logContinuous || (samsungLog != null && samsungLog.isStreaming())) {
+                if (!logContinuous) {
+                    logContinuous = true;
+                    continuous = true;
+                    cancelQuantized();
+                }
                 targetAngle = 0f;
-                velDegPerSec = -240f;
+                velDegPerSec = 0f;
                 lastSampleUptimeMs = SystemClock.uptimeMillis();
                 if (smoothAngle < 0f) smoothAngle = degrees >= 0f ? degrees : 0f;
                 startSmooth();
@@ -466,7 +465,7 @@ final class DuoHinge implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent e) {
-        if (logContinuous) return;
+        if (logContinuous || (samsungLog != null && samsungLog.isStreaming())) return;
         float d = Math.max(0f, Math.min(180f, Math.round(e.values[0])));
         if (d == degrees) return;
         degrees = d;

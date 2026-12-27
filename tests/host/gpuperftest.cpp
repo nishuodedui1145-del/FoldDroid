@@ -1270,9 +1270,9 @@ void test_managed_affinity_recycled_tids_and_client_rename() {
 void test_compile_thread_deprioritized() {
   Fake fake;
   g = &fake;
-  // Two-prime-core SoC (e.g. SM8750: 6x 3.53 GHz + 2x 4.47 GHz): core-only P-core pinning pins
+  // Genuine 2P+6E SoC (6x 1.8 GHz E + 2x 2.6 GHz P): core-only P-core pinning pins
   // m2v-submit (nice -8) onto 6-7 while compile workers stay at kCompileNice (0) without pinning.
-  fake.policies = {{3532800, {0, 1, 2, 3, 4, 5}}, {4473600, {6, 7}}};
+  fake.policies = {{1800000, {0, 1, 2, 3, 4, 5}}, {2600000, {6, 7}}};
   fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
   fake.threads = {{201, "m2v-submit"}, {202, "rvg-compile-0"}, {203, "rvg-compile-5"},
                   {204, "reims-vgpu.grap"}, {205, "rvg-views-age"}};

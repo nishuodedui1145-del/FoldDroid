@@ -54,7 +54,7 @@ final class SamsungHingeLog {
     private static final Pattern LID_ANGLE_FUSION =
             Pattern.compile("\\]lid_angle_fusion ts=(\\d+) ns value \\[\\d+/\\s*(\\d+)/");
     private static final Pattern HINGE_ANGLE =
-            Pattern.compile("hinge_angle ts=(\\d+) ns value \\d+/(\\d+)/");
+            Pattern.compile("hinge_angle ts=(\\d+) ns value\\s+\\d+/\\s*(\\d+)/");
     private static final Pattern DEVICE_MODE =
             Pattern.compile("\\]folding_angle device_mode\\(\\d+ -> (\\d+)\\)");
 
@@ -153,6 +153,12 @@ final class SamsungHingeLog {
     SamsungHingeLog(Context context, Callback callback) {
         this.context = context.getApplicationContext();
         this.callback = callback;
+    }
+
+    boolean isStreaming() {
+        synchronized (lock) {
+            return started && readerThread != null;
+        }
     }
 
     void start() {
@@ -296,6 +302,7 @@ final class SamsungHingeLog {
     private void runReader(int gen, InputStream in, Runnable kill, String backend) {
         boolean loggedFirstSample = false;
         long lastPrimaryMs = 0L;
+        long lastPrimaryTsNs = -1L;
         try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
@@ -307,6 +314,11 @@ final class SamsungHingeLog {
                 if (parsed.angleDeg >= 0) {
                     long nowMs = SystemClock.uptimeMillis();
                     if (parsed.primary) {
+                        // Drop out-of-order stale timestamps between folding_angle & lid_angle_fusion.
+                        if (parsed.timestampNs > 0L && lastPrimaryTsNs > 0L && parsed.timestampNs < lastPrimaryTsNs) {
+                            continue;
+                        }
+                        if (parsed.timestampNs > 0L) lastPrimaryTsNs = parsed.timestampNs;
                         lastPrimaryMs = nowMs;
                     } else if (lastPrimaryMs > 0L && (nowMs - lastPrimaryMs) < 500L) {
                         // Drop lagged hinge_angle while primary folding_angle/lid_angle_fusion is active.
