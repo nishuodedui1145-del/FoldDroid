@@ -719,6 +719,25 @@ int main() {
         printf("swap_pressure_policy(background 35s): FAILED\n");
         failures++;
       }
+      // BUG-01: Z Fold 8 low-memory dip (15% avail, 39% swap used, foreground, 160 live procs)
+      // must keep suspended-app LRU active instead of dropping all branches to -1.
+      const auto bug01_15 = proc::swap_pressure_policy(11351468, 1748968, 12582908, 8100412, 0, false, 160);
+      if (bug01_15.keep_suspended_apps != 2 || bug01_15.keep_suspended_helpers != 0 ||
+          bug01_15.min_suspended_ns != 30 * kSec || !bug01_15.shed_idle_daemons ||
+          bug01_15.swap_budget != 4 || !bug01_15.elevated_pressure) {
+        printf("swap_pressure_policy(BUG-01 15%% avail 39%% swap): FAILED (keep=%d help=%d min=%lld)\n",
+               bug01_15.keep_suspended_apps, bug01_15.keep_suspended_helpers,
+               static_cast<long long>(bug01_15.min_suspended_ns / kSec));
+        failures++;
+      }
+      // Also active at 19% avail with 30% swap used.
+      const auto bug01_19 = proc::swap_pressure_policy(11351468, 2200000, 12582908, 9177468, 0, false, 160);
+      if (bug01_19.keep_suspended_apps != 8 || bug01_19.keep_suspended_helpers != 1 ||
+          bug01_19.swap_budget != 4) {
+        printf("swap_pressure_policy(BUG-01 19%% avail 30%% swap): FAILED (keep=%d help=%d)\n",
+               bug01_19.keep_suspended_apps, bug01_19.keep_suspended_helpers);
+        failures++;
+      }
       // Backgrounded >=30s with tighter RAM (15% avail < 18%, 12 GB RAM): drop to 4 user apps.
       const auto bg_tight = proc::swap_pressure_policy(11274928, 1700000, 12582908, 9200000, 35 * kSec, false, 150);
       if (bg_tight.keep_suspended_apps != 4 || bg_tight.keep_suspended_helpers != 0 ||

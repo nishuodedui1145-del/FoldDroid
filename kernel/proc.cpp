@@ -2155,7 +2155,14 @@ SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_
       p.keep_suspended_helpers = 0;
       p.min_suspended_ns = 60 * kSec;
       p.swap_budget = 4;
-    } else if (swap_used_pct >= 40 && pct < 35) {
+    } else if (pct < 18) {
+      // Keep suspended-app LRU active even when swap % dips below 40% (e.g. Z Fold 8 at 15%
+      // MemAvailable / 39% swap used) so low-memory ticks do not fall back to idle daemons alone.
+      p.keep_suspended_apps = std::clamp(ram_gb / 5, 1, 2);
+      p.keep_suspended_helpers = 0;
+      p.min_suspended_ns = 30 * kSec;
+      p.swap_budget = 4;
+    } else if ((swap_used_pct >= 40 || pct < 20) && pct < 35) {
       p.keep_suspended_apps = std::clamp((ram_gb * 3 + 2) / 4, 4, 12);
       p.keep_suspended_helpers = 1;
       p.min_suspended_ns = 180 * kSec;
@@ -2620,9 +2627,10 @@ void shed_under_pressure() {
                                   ? (swap_total_kb - swap_free_kb)
                                   : 0L;
     logf("ikernel: jetsam: tick avail=%ld/%ld kB (%ld%%, level=%d) swap=%ld/%ld kB "
-         "live=%d early_appex=%d orig_budget=%d swap_budget=%d",
+         "live=%d early_appex=%d orig_budget=%d swap_budget=%d keep_susp=%d keep_help=%d",
          avail_kb, total_kb, pct, memorystatus_level(), swap_used_kb, swap_total_kb,
-         live_procs, early_appex, orig_budget, sp.swap_budget);
+         live_procs, early_appex, orig_budget, sp.swap_budget, sp.keep_suspended_apps,
+         sp.keep_suspended_helpers);
   }
   if (orig_budget <= 0 && sp.swap_budget <= 0 && iep.budget <= 0) return;
 
