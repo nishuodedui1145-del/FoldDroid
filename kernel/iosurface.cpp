@@ -74,6 +74,7 @@ struct Surface {
   uint64_t ram_at, ram_len;
   Registration* unconfirmed = nullptr;
   uint64_t poller = 0;  // host pid:tid, zero while unclaimed
+  bool crowded = false;  // it had a holder more than cells: a cell may not say all a process has
 };
 
 constexpr size_t kKvLockStripes = 64;
@@ -107,6 +108,9 @@ struct Table {
   // by it alone while it lives, and never say more than it has. The references of ports, of
   // a request to the GPU's host and of keep() are in `refs` only.
   std::atomic<uint64_t> holders[kMaxSurfaces][kHolders];
+  // How many of the surface's uses (kStUseCount) each of those processes added, never more than it
+  // did: they go with its last reference. Under the lock.
+  std::atomic<uint64_t> uses[kMaxSurfaces][kHolders];
   uint32_t slots_used;  // one past the highest slot that ever had a surface
   bool uncounted;       // a surface had a holder more than cells, which the log says once
 };
@@ -537,10 +541,38 @@ bool local(uint32_t id, Local* out) {
   return false;
 }
 
+// A use count is two of 32 bits in one word, one a category (the framework has two).
+constexpr uint32_t uses_of(uint64_t uses, uint32_t category) {
+  return static_cast<uint32_t>(uses >> (32 * category));
+}
+
+// `by` uses of a category more or fewer, from 0 to the most it can count; how many there were.
+uint32_t change_uses(std::atomic<uint64_t>& uses, uint32_t category, bool more, uint32_t by = 1) {
+  uint64_t was = uses.load(std::memory_order_acquire), now;
+  do {
+    const uint32_t had = uses_of(was, category);
+    const uint64_t change = uint64_t{std::min(by, more ? UINT32_MAX - had : had)} << (32 * category);
+    now = more ? was + change : was - change;
+  } while (!uses.compare_exchange_weak(was, now, std::memory_order_acq_rel, std::memory_order_acquire));
+  return uses_of(was, category);
+}
+
+// The cell of this process's uses of s, under g->lock; null where it is not counted. `last`: only
+// if it has one reference left, and no other that was not counted.
+std::atomic<uint64_t>* uses_here(const Surface& s, bool last = false) {
+  const uint64_t me = static_cast<uint64_t>(proc::self_pid());
+  const size_t slot = &s - g->s;
+  for (int i = 0; i < kHolders; ++i) {
+    const uint64_t v = g->holders[slot][i].load(std::memory_order_relaxed);
+    if (v >> 32 == me) return last && (static_cast<uint32_t>(v) != 1 || s.crowded) ? nullptr : &g->uses[slot][i];
+  }
+  return nullptr;
+}
+
 // Counts one of s.refs as this process's (change 1), or no longer (-1), under g->lock. A process
 // killed on the way may leave a reference behind, but no count of one it does not have: so this
 // comes after adding to refs and before taking from it, and the fences hold the compiler to that.
-void count_holder(const Surface& s, int change) {
+void count_holder(Surface& s, int change) {
   std::atomic_signal_fence(std::memory_order_seq_cst);
   const uint64_t me = static_cast<uint64_t>(proc::self_pid());
   std::atomic<uint64_t>* cell = nullptr;
@@ -555,10 +587,13 @@ void count_holder(const Surface& s, int change) {
     if (!v && !cell) cell = &h;
   }
   if (cell && (held || change > 0)) {
+    if (!held) g->uses[&s - g->s][cell - g->holders[&s - g->s]].store(0, std::memory_order_relaxed);
     held += change;
+    std::atomic_signal_fence(std::memory_order_seq_cst);  // a new cell has no uses
     cell->store(held ? me << 32 | held : 0, std::memory_order_relaxed);
   }
   std::atomic_signal_fence(std::memory_order_seq_cst);
+  if (!cell && change > 0) s.crowded = true;
   if (!cell && change > 0 && !g->uncounted) {
     g->uncounted = true;
     logf("ikernel: IOSurface %u has more than %d processes: pid %d leaves it behind if it is killed", s.id,
@@ -928,16 +963,38 @@ void retire_surfaces(int fd, bool polling, uint32_t released_gpu = 0) {
   }
 }
 
+void* map_state_page(uint32_t id, bool in_ram, uint64_t ram_at);
+
+// Takes a process's uses of a surface back from its count, as the process lets go of it or is
+// gone; the caller has a reference. Nothing else would: the surface would be in use for good,
+// and the pool it is of would not give it out again.
+void return_uses(uint32_t id, bool in_ram, uint64_t ram_at, uint64_t uses) {
+  void* state = map_state_page(id, in_ram, ram_at);
+  if (!state) return;
+  auto& all = *reinterpret_cast<std::atomic<uint64_t>*>(static_cast<uint8_t*>(state) + kStUseCount);
+  for (uint32_t category = 0; category < 2; ++category)
+    change_uses(all, category, false, uses_of(uses, category));
+  munmap(state, kStatePage);
+}
+
 // Lets go of one reference; `counted`: one that count_holder counted.
 void drop_global(uint32_t id, bool counted = false) {
+  shm::QuiesceGuard quiesce;
   bool gone = false, in_ram = false;
+  uint64_t uses = 0, ram_at = 0;
   uint32_t released_gpu = 0;
   {
     shm::Hold h(g->lock);
     Surface* s = find(id);
-    if (s && counted) count_holder(*s, -1);
-    if (s && s->refs > 1) --s->refs;
-    else if (s) {
+    // A process's last reference takes its uses along. They go first, while the reference is still
+    // counted: another thread may have taken one more by then.
+    if (auto* mine = s && counted && s->refs > 1 ? uses_here(*s, true) : nullptr)
+      uses = mine->exchange(0, std::memory_order_relaxed), in_ram = s->in_ram, ram_at = s->ram_at;
+    if (s && counted && !uses) count_holder(*s, -1);
+    if (uses) {
+    } else if (s && s->refs > 1) {
+      --s->refs;
+    } else if (s) {
       gone = true;
       in_ram = s->in_ram;
       if (in_ram) {
@@ -949,6 +1006,10 @@ void drop_global(uint32_t id, bool counted = false) {
         s->refs = 0;
       } else s->used = false;
     }
+  }
+  if (uses) {
+    return_uses(id, in_ram, ram_at, uses);
+    return drop_global(id, true);
   }
   if (!gone) return;
   {
@@ -1327,6 +1388,16 @@ void process_gone(int32_t pid) {
       // Looked for without the lock, and again under it: a free cell can be another process's.
       if (static_cast<int32_t>(cell.load(std::memory_order_relaxed) >> 32) != pid) continue;
       uint32_t id;
+      uint64_t uses = 0, ram_at = 0;
+      bool in_ram = false;
+      {  // its uses first, as in drop_global, and its last holder's too: one may look it up meanwhile
+        shm::Hold h(g->lock);
+        const Surface& s = g->s[i];
+        if (static_cast<int32_t>(cell.load(std::memory_order_relaxed) >> 32) == pid)
+          uses = g->uses[i][&cell - g->holders[i]].exchange(0, std::memory_order_relaxed);
+        id = s.id, in_ram = s.in_ram, ram_at = s.ram_at;
+      }
+      if (uses) return_uses(id, in_ram, ram_at, uses);
       {
         shm::Hold h(g->lock);
         const uint64_t v = cell.load(std::memory_order_relaxed);
@@ -1699,16 +1770,26 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
 uint64_t trap(uint32_t index, const uint64_t* p) {
   uint32_t id = static_cast<uint32_t>(p[0]);
   switch (index) {
-    case 0: case 1: {  // increment / decrement the global use count (id, category)
+    case 0: case 1: {  // one use more / fewer (id, category), which IOSurfaceIsInUse reads
+      const uint32_t category = static_cast<uint32_t>(p[1]);
       Local l;
       if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
-      auto* n = reinterpret_cast<std::atomic<uint64_t>*>(l.addr + kStUseCount);
+      if (category > 1) return 0;
+      auto& all = *reinterpret_cast<std::atomic<uint64_t>*>(l.addr + kStUseCount);
+      shm::Hold h(g->lock);
+      Surface* s = find(id);
+      std::atomic<uint64_t>* mine = s ? uses_here(*s) : nullptr;
+      // It let go of the surface: only a request to the GPU's host, or a release under way, has it mapped.
+      if (!mine && !(s && s->crowded)) return static_cast<uint32_t>(kIOReturnNotFound);
+      // Killed between the two, it leaves a use behind, and takes no other's.
       if (index == 0) {
-        n->fetch_add(1);
-      } else {
-        uint64_t cur = n->load(std::memory_order_acquire);
-        while (cur != 0 && !n->compare_exchange_weak(cur, cur - 1, std::memory_order_acq_rel,
-                                                     std::memory_order_acquire)) {}
+        change_uses(all, category, true);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        if (mine) change_uses(*mine, category, true);
+      } else if ((mine && change_uses(*mine, category, false)) || s->crowded) {
+        // (Of a crowded surface it may have added this use while it had no cell, or another.)
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        change_uses(all, category, false);
       }
       return 0;
     }
