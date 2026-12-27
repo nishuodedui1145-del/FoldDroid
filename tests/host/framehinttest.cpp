@@ -1737,6 +1737,7 @@ void test_guest_prioritizes_springboard_without_starving_apps() {
     fake.guests[tid] = "app";
     hint.add_guest(tid);
   }
+  fake.now += 500000000;
   hint.report(5000000, 8000000);
   check(fake.sets == 1 && fake.set_to.back().size() == 31, "session updates after roster churn");
   const auto& after = fake.set_to.back();
@@ -1934,7 +1935,7 @@ void test_guest_reprunes_on_transient_exit() {
     fake.guests[509] = "LiveApp";
     hint.add_guest(508);
     hint.add_guest(509);
-    fake.now += 10000000;
+    fake.now += 500000000;
     hint.report(4000000, 8000000);
     std::vector<int32_t> want10 = {400, 500, 501, 502, 503, 504, 505, 506, 507, 509};
     check(fake.sets == 2 && fake.set_to.back() == want10,
@@ -1944,7 +1945,7 @@ void test_guest_reprunes_on_transient_exit() {
     // existing 10-thread session and avoids an extra setThreads call.
     fake.guests[510] = "BriefApp";
     hint.add_guest(510);
-    fake.now += 10000000;
+    fake.now += 500000000;
     hint.report(4000000, 8000000);
     check(fake.sets == 3, "re-prune matching current guest session skips redundant setThreads");
   }
@@ -2274,8 +2275,9 @@ void test_no_import_workers_and_fresh_other_priority() {
     fake.now += 2000000000;
     hint.offer_threads(snap);
     hint.report(5000000, 8333333, true, true);
-    check(fake.set_to.back().size() == 8 && has_tid(fake.set_to.back(), 16) &&
-              has_tid(fake.set_to.back(), 110) && !has_tid(fake.set_to.back(), 5003),
+    // The size-9 attempt is refused and fallback skips a redundant size-8 setThreads matching tids_.
+    check(fake.sets == 2 && fake.set_to[0].size() == 8 && has_tid(fake.set_to[0], 16) &&
+              has_tid(fake.set_to[0], 110) && !has_tid(fake.set_to[0], 5003),
           "fresh 0-tick kOther does not displace held kControl or held kOther when no sleeping queue remains");
     const int sets_after = fake.sets;
     fake.now += 2000000000;
