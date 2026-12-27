@@ -2552,6 +2552,51 @@ void test_async_post_report() {
   check(!fake.workload_increases.empty(), "post_notify_resume fires asynchronously after idle gap");
 }
 
+void test_guest_add_burst_coalesced() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101};
+  fake.guests = {{500, "backboardd"}, {501, "App0"}, {502, "App1"}, {503, "App2"},
+                 {504, "App3"},       {505, "App4"}, {506, "App5"}, {507, "App6"},
+                 {508, "App7"},       {509, "App8"}};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.add_guest(500);
+  hint.report(5000000, 8000000);
+  check(fake.made.size() == 2 && fake.sets == 0, "guest session created before burst");
+
+  // First non-launch adds right after session creation (t=0) coalesce into 1 setThreads after 500 ms.
+  for (int32_t tid = 501; tid <= 508; ++tid) {
+    hint.add_guest(tid);
+    fake.now += 20000000;
+    hint.report(5000000, 8000000);
+  }
+  check(fake.sets == 0 && hint.guest_set_skipped() == 8,
+        "burst of 8 non-launch add_guest calls inside 500 ms is coalesced");
+
+  // After 500 ms elapses from the initial create update, the coalesced batch applies in one call.
+  fake.now += 500000000;
+  hint.report(5000000, 8000000);
+  check(fake.sets == 1 && hint.guest_set_ops() == 1 && fake.set_to.back().size() == 9,
+        "coalesced guest burst flushes once after 500 ms");
+
+  // Compositor promotion with the full set causes no redundant setThreads, and non-compositor
+  // adds right after the burst flush stay batched.
+  hint.add_guest(500, true);
+  fake.now += 10000000;
+  hint.report(5000000, 8000000);
+  check(fake.sets == 1, "compositor promotion with full set causes no redundant setThreads");
+  hint.add_guest(509);
+  fake.now += 10000000;
+  hint.report(5000000, 8000000);
+  check(fake.sets == 1, "non-compositor add right after burst flush stays batched");
+  fake.guests[510] = "WindowServer";
+  hint.add_guest(510, true);
+  fake.now += 10000000;
+  hint.report(5000000, 8000000);
+  check(fake.sets == 2 && hint.guest_set_ops() == 2,
+        "compositor add bypasses batch delay and updates immediately");
+}
+
 int main() {
   test_frame_policy();
   test_timeout_samples();
@@ -2601,6 +2646,7 @@ int main() {
   test_pre_frame_notify_resume();
   test_active_gpu_client_outranks_sleeping_queues();
   test_async_post_report();
+  test_guest_add_burst_coalesced();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

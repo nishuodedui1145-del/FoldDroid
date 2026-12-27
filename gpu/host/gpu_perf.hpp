@@ -287,6 +287,8 @@ class GpuPerf {
   const std::vector<int>& p_cpus() const { return plan_.cpus; }
   const std::vector<int>& allowed_cpus() const { return last_allowed_; }
   bool has_pending_scan() const { return pending_scan_.load(std::memory_order_relaxed); }
+  uint64_t policy_reads() const { return policy_reads_.load(std::memory_order_relaxed); }
+  uint64_t allowed_scans() const { return allowed_scans_.load(std::memory_order_relaxed); }
   // Which of a placement's two calls a thread refused, and with what errno.
   struct Refusal {
     bool refused = false;
@@ -664,7 +666,23 @@ class GpuPerf {
   bool allowed_cache_fresh_locked() const {
     if (!planned_ || !allowed_cached_ || !has_allowed_scan_at_ || !seams_.now) return false;
     const auto elapsed = seams_.now() - allowed_scanned_at_;
-    return elapsed >= std::chrono::steady_clock::duration::zero() && elapsed < kScanInterval;
+    const auto ttl = plan_.has_p_cores ? kScanInterval : kSlowScanInterval;
+    return elapsed >= std::chrono::steady_clock::duration::zero() && elapsed < ttl;
+  }
+
+  bool policies_cover_locked(const std::vector<int>& cpus) const {
+    if (!policies_loaded_ || observed_policies_.empty()) return false;
+    for (int c : cpus) {
+      bool found = false;
+      for (const GpuPolicy& p : observed_policies_) {
+        if (std::binary_search(p.cpus.begin(), p.cpus.end(), c)) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
+    }
+    return true;
   }
 
   // Compute the process-allowed CPU union incrementally across live threads, stopping directory
@@ -673,6 +691,7 @@ class GpuPerf {
   // O(1) without re-enumerating /proc/self/task on restricted cpusets; widening confined to a
   // non-witness thread is picked up on the next full scan once the cooldown expires.
   std::vector<int> scan_allowed_locked(const std::vector<int>& online) {
+    allowed_scans_.fetch_add(1, std::memory_order_relaxed);
     struct ScanState {
       GpuPerf* self;
       const std::vector<int>* online;
@@ -784,7 +803,11 @@ class GpuPerf {
       boosted_.clear();
       placed_at_ = {};
     }
-    merge_policies_locked(seams_.policies());
+    if (!policies_cover_locked(last_allowed_)) {
+      policy_reads_.fetch_add(1, std::memory_order_relaxed);
+      merge_policies_locked(seams_.policies());
+      policies_loaded_ = !observed_policies_.empty();
+    }
     GpuPlan next = gpu_plan(observed_policies_, last_allowed_, allow_core_only_);
     const bool changed = !was_planned || next.has_p_cores != plan_.has_p_cores ||
                          next.pin_core_only != plan_.pin_core_only ||
@@ -990,6 +1013,9 @@ class GpuPerf {
   // Under lock: hardware policies merged across replans so hotplugged-offline single-CPU policies
   // stay in the known topology.
   std::vector<GpuPolicy> observed_policies_;
+  bool policies_loaded_ = false;
+  std::atomic<uint64_t> policy_reads_{0};
+  std::atomic<uint64_t> allowed_scans_{0};
   std::atomic<bool> pending_scan_{false};
   int nice_refusals_ = 0;      // under lock: what a refusal of each call has said, three times each
   int affinity_refusals_ = 0;

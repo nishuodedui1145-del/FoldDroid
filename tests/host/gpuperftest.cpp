@@ -1756,6 +1756,80 @@ void test_mt6899_no_import_worker_placement() {
   }
 }
 
+void test_policy_cache_and_unpinned_ttl() {
+  static struct {
+    std::vector<GpuPolicy> policies;
+    std::vector<int> online;
+    std::vector<int32_t> tids;
+    std::unordered_map<int32_t, std::vector<int>> affinities;
+    std::chrono::steady_clock::time_point now;
+    int policy_calls = 0;
+    int task_scans = 0;
+  } fake;
+  fake = {};
+  fake.policies = {{1800000, {0, 1, 2, 3, 4, 5}}, {2600000, {6, 7}}};
+  fake.online = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.tids = {100, 200};
+  fake.affinities[100] = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.affinities[200] = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.now = std::chrono::steady_clock::time_point(std::chrono::seconds(100));
+
+  GpuPerf::Seams seams;
+  seams.policies = []() {
+    ++fake.policy_calls;
+    return fake.policies;
+  };
+  seams.online_cpus = []() { return fake.online; };
+  seams.for_each_task_tid = [](bool (*visit)(int32_t, void*), void* ctx) {
+    ++fake.task_scans;
+    for (int32_t tid : fake.tids)
+      if (!visit(tid, ctx)) break;
+  };
+  seams.get_cpus = [](int32_t tid, std::vector<int>* out) {
+    auto it = fake.affinities.find(tid);
+    if (it == fake.affinities.end()) return -1;
+    *out = it->second;
+    return 0;
+  };
+  seams.threads = []() -> std::vector<GpuPerf::Thread> { return {{100, "m2v-submit"}, {200, "rvg-queue-0"}}; };
+  seams.set_nice = [](int32_t, int) { return 0; };
+  seams.set_cpus = [](int32_t tid, const std::vector<int>& cpus) {
+    fake.affinities[tid] = cpus;
+    return 0;
+  };
+  seams.now = []() { return fake.now; };
+
+  GpuPerf perf(seam_say, seams);
+  perf.set_allow_core_only(false);
+  perf.init();
+  check(perf.policy_reads() == 1 && fake.policy_calls == 1,
+        "PF-06: initial plan reads cpufreq policies once");
+  check(!perf.has_p_cores(), "PF-06: unpinned 2P+6E when core-only disabled");
+
+  // Shrink and expand allowed CPUs while all CPUs are already covered by observed_policies_.
+  fake.affinities[100] = {0, 1, 2, 3};
+  fake.affinities[200] = {0, 1, 2, 3};
+  fake.now += std::chrono::seconds(3);
+  perf.apply_placement();
+  fake.affinities[100] = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.affinities[200] = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.now += std::chrono::seconds(3);
+  perf.apply_placement();
+  check(perf.policy_reads() == 1 && fake.policy_calls == 1,
+        "PF-06: cached policies avoid re-reading sysfs across allowed shrink/expand");
+
+  // Unpinned mode keeps allowed-CPU cache fresh past 500 ms up to 2 s.
+  const int scans_before = fake.task_scans;
+  fake.now += std::chrono::milliseconds(1000);
+  check(perf.place_thread(200, "rvg-queue-0"), "PF-06: place_thread succeeds inside 2s unpinned TTL");
+  check(fake.task_scans == scans_before,
+        "PF-06: unpinned cache stays fresh at 1s without re-scanning /proc/self/task");
+  fake.now += std::chrono::milliseconds(1200);
+  check(perf.place_thread(200, "rvg-queue-0"), "PF-06: place_thread succeeds after 2s TTL");
+  check(fake.task_scans == scans_before + 1,
+        "PF-06: unpinned cache refreshes after 2s TTL expires");
+}
+
 }  // namespace
 
 int main() {
@@ -1790,6 +1864,7 @@ int main() {
   test_restricted_cpuset_burst_caches_allowed();
   test_live_default_seams_placement();
   test_mt6899_no_import_worker_placement();
+  test_policy_cache_and_unpinned_ttl();
   printf("%s: %d failure(s)\n", failures ? "FAIL" : "ok", failures);
   return failures != 0;
 }

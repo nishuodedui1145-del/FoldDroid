@@ -411,8 +411,18 @@ class FrameHint {
     if (unsupported_) return;
     // iOS's threads keep a clock of their own: this process's, once due, can wait frames on end
     // for a placement scan's snapshot, and theirs are not read again at each of those frames.
-    if (guests_changed_ || guests_at_ < 0 || now - guests_at_ >= kThreadRefreshNs) {
+    const bool periodic_guest_due = guests_at_ < 0 || now - guests_at_ >= kThreadRefreshNs;
+    const bool add_burst_throttled =
+        guests_changed_ && !guests_urgent_ && guest_session_ != nullptr &&
+        last_guest_add_update_at_ >= 0 && now >= last_guest_add_update_at_ &&
+        now - last_guest_add_update_at_ < kGuestBatchNs;
+    if (add_burst_throttled) {
+      guest_set_skipped_.fetch_add(1, std::memory_order_relaxed);
+      ++win_guest_set_skipped_;
+    } else if (periodic_guest_due || guests_changed_) {
+      const bool from_change = guests_changed_;
       update_guests(now);
+      if (from_change) last_guest_add_update_at_ = now;
       sync_guest_work();
       if (launch_tid_ && !std::binary_search(guest_tids_.begin(), guest_tids_.end(), launch_tid_)) {
         launch_tid_ = 0;
@@ -514,6 +524,7 @@ class FrameHint {
       guests_.erase(app != guests_.end() ? app : guests_.begin());
     }
     guests_changed_ = true;
+    if (compositor) guests_urgent_ = true;
 
     if (!launch || compositor || unsupported_ || threads_at_ < 0 || !manager_ || is_shell_guest(comm)) return;
     const int64_t now = seams_.now();
@@ -539,9 +550,15 @@ class FrameHint {
     if (seams_.report(guest_session_, boost_ns) && seams_.guest_runtime) ++guest_errors_;
   }
 
+  uint64_t host_set_ops() const { return host_set_ops_.load(std::memory_order_relaxed); }
+  uint64_t host_set_skipped() const { return host_set_skipped_.load(std::memory_order_relaxed); }
+  uint64_t guest_set_ops() const { return guest_set_ops_.load(std::memory_order_relaxed); }
+  uint64_t guest_set_skipped() const { return guest_set_skipped_.load(std::memory_order_relaxed); }
+
  private:
   static constexpr int64_t kSecondNs = 1000000000;
   static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
+  static constexpr int64_t kGuestBatchNs = 500000000;
   static constexpr int64_t kIdleGapNs = 250000000;
   static constexpr int64_t kLaunchBoostCooldownNs = 100000000;
   // Bridge the initial 50 ms GuestWork scan + one frame pair so short compositor swaps
@@ -875,7 +892,16 @@ class FrameHint {
     count = std::min(count, want.size());
     if (count == 0) return false;
     if (session_) {
+      std::vector<int32_t> sorted(want.begin(), want.begin() + static_cast<std::ptrdiff_t>(count));
+      std::sort(sorted.begin(), sorted.end());
+      if (sorted == tids_) {
+        host_set_skipped_.fetch_add(1, std::memory_order_relaxed);
+        ++win_host_set_skipped_;
+        return true;
+      }
       if (seams_.set_threads(session_, want.data(), count) != 0) return false;
+      host_set_ops_.fetch_add(1, std::memory_order_relaxed);
+      ++win_host_set_ops_;
     } else {
       const int64_t create_target =
           target_ns_ ? target_ns_ : (initial_target_ns_ ? initial_target_ns_ : kSecondNs / 60);
@@ -967,7 +993,11 @@ class FrameHint {
       // Skip a Binder update or API 33 rebuild when only workers outside the cap changed.
       auto selected = preferred(classified);
       selected.resize(kMaxSessionThreads);
-      if (matches_current_session(selected)) return;
+      if (matches_current_session(selected)) {
+        host_set_skipped_.fetch_add(1, std::memory_order_relaxed);
+        ++win_host_set_skipped_;
+        return;
+      }
     }
     if (session_ && !seams_.set_threads) {
       seams_.close(session_);
@@ -1082,9 +1112,15 @@ class FrameHint {
   bool try_guests(const std::vector<int32_t>& ranked, size_t count) {
     std::vector<int32_t> take(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(count));
     std::sort(take.begin(), take.end());
-    if (guest_session_ && take == guest_tids_) return true;
+    if (guest_session_ && take == guest_tids_) {
+      guest_set_skipped_.fetch_add(1, std::memory_order_relaxed);
+      ++win_guest_set_skipped_;
+      return true;
+    }
     if (guest_session_ && seams_.set_threads) {
       if (seams_.set_threads(guest_session_, take.data(), take.size()) != 0) return false;
+      guest_set_ops_.fetch_add(1, std::memory_order_relaxed);
+      ++win_guest_set_ops_;
     } else {
       const int64_t target = guest_target_ns_     ? guest_target_ns_
                              : target_ns_         ? target_ns_
@@ -1123,6 +1159,7 @@ class FrameHint {
   // session there is as for a first. Refused down to one, the session there was stays.
   void update_guests(int64_t now) {
     guests_changed_ = false;
+    guests_urgent_ = false;
     guests_at_ = now;
     prune_guests();
     std::vector<int32_t> ranked = ranked_guests();
@@ -1208,6 +1245,14 @@ class FrameHint {
            static_cast<long long>(guest_samples_ ? guest_cpu_ns_ / guest_samples_ / 1000 : 0), guest_errors_);
       guest_cpu_ns_ = guest_samples_ = guest_bounds_ = guest_errors_ = 0;
     }
+    if (win_host_set_ops_ || win_host_set_skipped_ || win_guest_set_ops_ || win_guest_set_skipped_) {
+      say_("the frame hint: setThreads host=%llu (skip=%llu) guest=%llu (skip=%llu)",
+           static_cast<unsigned long long>(win_host_set_ops_),
+           static_cast<unsigned long long>(win_host_set_skipped_),
+           static_cast<unsigned long long>(win_guest_set_ops_),
+           static_cast<unsigned long long>(win_guest_set_skipped_));
+      win_host_set_ops_ = win_host_set_skipped_ = win_guest_set_ops_ = win_guest_set_skipped_ = 0;
+    }
     times_.clear();
     timed_out_ = 0;
     since_ = now;
@@ -1228,7 +1273,9 @@ class FrameHint {
   };
   std::vector<Guest> guests_;         // iOS's threads that carry the frame, oldest named first
   bool guests_changed_ = false;       // named since the guest's session was last brought up to date
+  bool guests_urgent_ = false;        // compositor promotion bypasses burst batching
   int64_t guests_at_ = -1;            // when it was last brought up to date
+  int64_t last_guest_add_update_at_ = -1;
   void* guest_session_ = nullptr;     // the session over them
   std::vector<int32_t> guest_tids_;   // its threads, sorted
   std::vector<int32_t> guest_asked_;  // those standing when it was last asked for, in rank
@@ -1319,4 +1366,8 @@ class FrameHint {
   bool async_stop_ = false;
   std::atomic<int64_t> last_report_at_atomic_{-1};
   std::atomic<bool> has_any_session_atomic_{false};
+  std::atomic<uint64_t> host_set_ops_{0}, host_set_skipped_{0};
+  std::atomic<uint64_t> guest_set_ops_{0}, guest_set_skipped_{0};
+  uint64_t win_host_set_ops_ = 0, win_host_set_skipped_ = 0;
+  uint64_t win_guest_set_ops_ = 0, win_guest_set_skipped_ = 0;
 };
