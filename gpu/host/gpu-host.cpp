@@ -606,6 +606,21 @@ class Host {
     const uint64_t end = (size_ - RGFX_CURSOR_SPAN) & ~(kPage - 1);
     free_[RGFX_CONTEXT_ALLOCATIONS_OFFSET] = end - RGFX_CONTEXT_ALLOCATIONS_OFFSET;
     perf_.init();
+    {
+      const char* raw_idle = getenv("M2V_IDLE_LONG_MIB");
+      unsigned long long idle_mib = 256;
+      if (raw_idle && *raw_idle) {
+        char* end = nullptr;
+        unsigned long long parsed = strtoull(raw_idle, &end, 10);
+        if (end != raw_idle && parsed > 0) {
+          if (parsed < 64) parsed = 64;
+          if (parsed > 1024) parsed = 1024;
+          idle_mib = parsed;
+        }
+      }
+      say("idle long pool: %llu MiB (M2V_IDLE_LONG_MIB=%s)", idle_mib,
+          (raw_idle && *raw_idle) ? raw_idle : "<default>");
+    }
     peers_.start([this](uint64_t watch_id) { on_peer_gone(watch_id); });
     service_ = std::thread([this] { service_loop(); });
     if (surfaces_in_place_) {

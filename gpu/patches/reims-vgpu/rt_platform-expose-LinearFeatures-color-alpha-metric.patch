@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=8D=83=E7=94=9F?= <qiansheng@ciallobook-pro.local>
+Date: Sun, 27 Dec 2026 15:02:05 +0800
+Subject: [PATCH] rt_platform: expose LinearFeatures color/alpha metrics and
+ add XR10 pass-shape and WSI lock wait counters
+
+Upstream-Status: Inappropriate [FoldDroid specific]
+---
+ .../src/rt_platform/command.rs                | 24 ++++++++++++++++++
+ .../src/rt_platform/device.rs                 | 24 +++++++++++++++++-
+ .../src/rt_platform/swapchain.rs              | 25 ++++++++++++++++---
+ 3 files changed, 68 insertions(+), 5 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+index 0176e2b112f1760f4adc7086120a150f004e5ea8..a1c2cc4c50fdbed5edc23f1a047c309923fdef61 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+@@ -1846,6 +1846,30 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+                 Ok(match self.rt.render_command_encoder(&pass) {
+                     Ok(encoder) => {
+                         super::precision::noted(sel, pass.precision_notes());
++                        if pass.color_attachments.iter().any(|a| {
++                            a.texture.as_ref().is_some_and(|t| {
++                                t.descriptor().pixel_format == rt::PixelFormat::RGB10A82PXR10
++                            })
++                        }) {
++                            let has_own_inputs = pass.prefer_own_inputs;
++                            let has_memoryless = pass
++                                .color_attachments
++                                .iter()
++                                .filter_map(|a| a.texture.as_ref())
++                                .chain(pass.depth_attachment.texture.as_ref())
++                                .chain(pass.stencil_attachment.texture.as_ref())
++                                .any(|t| {
++                                    t.descriptor().storage_mode == rt::StorageMode::Memoryless
++                                });
++                            crate::answer::count_kind("rt-xr10-pass-total");
++                            let bucket = match (has_own_inputs, has_memoryless) {
++                                (true, true) => "rt-xr10-pass-own-inputs-memoryless",
++                                (true, false) => "rt-xr10-pass-own-inputs-only",
++                                (false, true) => "rt-xr10-pass-memoryless-only",
++                                (false, false) => "rt-xr10-pass-plain",
++                            };
++                            crate::answer::count_kind(bucket);
++                        }
+                         let (mark, kept) = (self.opened(), self.kept.clone());
+                         let targets = render_pass_descriptor.targets();
+                         for target in &targets {
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+index c3bb64cb789bd05ea088e4d8fd06b7c19df7fdc5..4fd9ef1772327373af21076347f8cd2b0f3489c1 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -738,6 +738,12 @@ pub const OVER_COPY_BYTES_IMPORTED_CODE: &str = "rt-over-copy-bytes-imported";
+ /// imported block's among them (`Metrics::over_copy_bytes_shared`), an amount on the counts line
+ /// ([`fold_metrics`]; the module's docs, "Its over-copies").
+ pub const OVER_COPY_BYTES_SHARED_CODE: &str = "rt-over-copy-bytes-shared";
++pub const OVER_COPIES_LINEAR_FEATURES_COLOR_CODE: &str = "rt-over-copies-linear-features-color";
++pub const OVER_COPY_BYTES_LINEAR_FEATURES_COLOR_CODE: &str =
++    "rt-over-copy-bytes-linear-features-color";
++pub const OVER_COPIES_LINEAR_FEATURES_ALPHA_CODE: &str = "rt-over-copies-linear-features-alpha";
++pub const OVER_COPY_BYTES_LINEAR_FEATURES_ALPHA_CODE: &str =
++    "rt-over-copy-bytes-linear-features-alpha";
+ 
+ /// The code of the over-copies' bytes of a texture whose buffer's bytes are in Private memory,
+ /// an exported block's among them (`Metrics::over_copy_bytes_private`), an amount on the counts
+@@ -1610,7 +1616,7 @@ const UNKEPT_KIND_METRICS: usize = 16;
+ /// copy-ins and those draws took for rows, the rows' contents, their time, those no dispatch
+ /// runs and the dispatches that reached rows, and the imports held and rt's submissions that
+ /// settled them, and the coherence calls' wall time.
+-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 146;
++const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 150;
+ 
+ /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
+ /// a device was made.
+@@ -2414,6 +2420,22 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
+         (ROWS_DISPATCHES_CODE, m.rows_dispatches),
+         (IMPORTS_HELD_CODE, m.imports_held),
+         (IMPORT_SETTLES_CODE, m.import_settles),
++        (
++            OVER_COPIES_LINEAR_FEATURES_COLOR_CODE,
++            m.over_copies_linear_features_color,
++        ),
++        (
++            OVER_COPY_BYTES_LINEAR_FEATURES_COLOR_CODE,
++            m.over_copy_bytes_linear_features_color,
++        ),
++        (
++            OVER_COPIES_LINEAR_FEATURES_ALPHA_CODE,
++            m.over_copies_linear_features_alpha,
++        ),
++        (
++            OVER_COPY_BYTES_LINEAR_FEATURES_ALPHA_CODE,
++            m.over_copy_bytes_linear_features_alpha,
++        ),
+     ];
+     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
+         None => over[i],
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
+index 1bb4c0e7264d97c648c479489982466061c6e484..cee20d0f162a7774321afc7684c792db4a24405e 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
+@@ -156,6 +156,23 @@ use super::window_times;
+ /// The log target.
+ const TARGET: &str = "reims_vgpu_vulkan::rt_swapchain";
+ 
++/// Acquires [`WSI`] while recording contention metrics by call site.
++fn lock_wsi(site_ns_code: &'static str) -> MutexGuard<'static, ()> {
++    let began = std::time::Instant::now();
++    let guard = WSI.lock();
++    let wait_ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
++    crate::answer::count_kind("rt-wsi-lock-calls");
++    crate::answer::count_kind_by("rt-wsi-wait-ns", wait_ns);
++    crate::answer::count_kind_by(site_ns_code, wait_ns);
++    if wait_ns >= 1_000_000 {
++        crate::answer::count_kind("rt-wsi-wait-over-1ms");
++    }
++    if wait_ns >= 5_000_000 {
++        crate::answer::count_kind("rt-wsi-wait-over-5ms");
++    }
++    guard
++}
++
+ /// The call rt's refusals of a drawable's texture and of its acquire are counted under.
+ const NEXT_DRAWABLE: &str = "nextDrawable";
+ 
+@@ -655,7 +672,7 @@ impl RtSwapchain {
+         let taken = take_image(
+             |timeout| {
+                 let asked = trace::on().then(trace::now);
+-                let wsi = WSI.lock();
++                let wsi = lock_wsi("rt-wsi-wait-acquire-ns");
+                 let timed = asked.is_some() || counted;
+                 let locked = timed.then(trace::now);
+                 // SAFETY: the swapchain and fence are live, and the fence unsignalled with nothing
+@@ -991,7 +1008,7 @@ impl RtSwapchain {
+         };
+         let asked = scheduling.map(|_| trace::now());
+         let began = long_waits::begin();
+-        let wsi = WSI.lock();
++        let wsi = lock_wsi("rt-wsi-wait-present-ns");
+         let locking = counted.then(trace::now);
+         let presented = self.device.rt().with_present_queue(present);
+         let returned = scheduling.map(|_| trace::now());
+@@ -1343,7 +1360,7 @@ impl RtSwapchain {
+ 
+     /// Destroys `chain`: its textures first, then its semaphores and the swapchain.
+     fn destroy(&self, chain: Chain) {
+-        let _wsi = WSI.lock();
++        let _wsi = lock_wsi("rt-wsi-wait-destroy-ns");
+         let Chain { raw, images, .. } = chain;
+         let semaphores: Vec<vk::Semaphore> = images.iter().map(|i| i.ready).collect();
+         drop(images);
+@@ -1362,7 +1379,7 @@ impl RtSwapchain {
+     /// A swapchain for a window of `size` pixels, passing `old` as its `oldSwapchain`, its images
+     /// rt's drawable textures (the module doc). A refusal for a lost surface marks it lost.
+     fn make(&mut self, size: (u64, u64), old: vk::SwapchainKHR) -> Result<Chain, Unmade> {
+-        let _wsi = WSI.lock();
++        let _wsi = lock_wsi("rt-wsi-wait-make-ns");
+         // SAFETY: the surface and physical device are live, of one instance.
+         let caps = unsafe {
+             self.surface_api

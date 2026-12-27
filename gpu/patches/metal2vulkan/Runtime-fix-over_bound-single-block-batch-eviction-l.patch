@@ -1,0 +1,344 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=8D=83=E7=94=9F?= <qiansheng@ciallobook-pro.local>
+Date: Sun, 27 Dec 2026 15:02:05 +0800
+Subject: [PATCH] Runtime: fix over_bound single-block/batch eviction, log
+ M2V_IDLE_LONG_MIB, and split LinearFeatures color/alpha counters
+
+Upstream-Status: Inappropriate [FoldDroid specific]
+---
+ crates/metal2vulkan-runtime/src/counters.rs   |  39 +++++
+ crates/metal2vulkan-runtime/src/memory.rs     | 146 ++++++++++++++++--
+ .../metal2vulkan-runtime/src/tests/memory.rs  |  61 ++++++++
+ 3 files changed, 232 insertions(+), 14 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
+index 2bd3014358bcf96e270812a8cb2873a07baf0608..afbe088e6cc32cb6f08c870433ca830cdea83f30 100644
+--- a/crates/metal2vulkan-runtime/src/counters.rs
++++ b/crates/metal2vulkan-runtime/src/counters.rs
+@@ -1312,6 +1312,10 @@ struct Atomics {
+     over_copy_bytes_imported: AtomicU64,
+     over_copy_bytes_private: AtomicU64,
+     over_copy_bytes_shared: AtomicU64,
++    over_copies_linear_features_color: AtomicU64,
++    over_copy_bytes_linear_features_color: AtomicU64,
++    over_copies_linear_features_alpha: AtomicU64,
++    over_copy_bytes_linear_features_alpha: AtomicU64,
+     /// Each [`OverCause`]'s over-copies, at its index: their count and bytes.
+     over_by_cause: [[AtomicU64; 2]; OVER_CAUSES],
+     /// The first [`OVER_COPY_KINDS`] kinds copied, in that order ([`Counters::over_copy_kinds`]).
+@@ -2446,6 +2450,21 @@ impl Counters {
+         let [copies, copy_bytes] = &a.over_by_cause[kind.cause.index()];
+         copies.fetch_add(1, Relaxed);
+         copy_bytes.fetch_add(bytes, Relaxed);
++        if kind.cause == OverCause::LinearFeatures {
++            match kind.pixel_format {
++                PixelFormat::RGB10A82PXR10 => {
++                    a.over_copies_linear_features_color.fetch_add(1, Relaxed);
++                    a.over_copy_bytes_linear_features_color
++                        .fetch_add(bytes, Relaxed);
++                }
++                PixelFormat::R8Unorm => {
++                    a.over_copies_linear_features_alpha.fetch_add(1, Relaxed);
++                    a.over_copy_bytes_linear_features_alpha
++                        .fetch_add(bytes, Relaxed);
++                }
++                _ => {}
++            }
++        }
+         let mut kinds = (a.over_kinds.lock()).unwrap_or_else(PoisonError::into_inner);
+         if kinds.contains(&kind) {
+             return;
+@@ -3202,6 +3221,18 @@ impl Counters {
+             over_copy_bytes_linear: over(OverCause::Linear)[1],
+             over_copies_linear_features: over(OverCause::LinearFeatures)[0],
+             over_copy_bytes_linear_features: over(OverCause::LinearFeatures)[1],
++            over_copies_linear_features_color: a
++                .over_copies_linear_features_color
++                .load(Relaxed),
++            over_copy_bytes_linear_features_color: a
++                .over_copy_bytes_linear_features_color
++                .load(Relaxed),
++            over_copies_linear_features_alpha: a
++                .over_copies_linear_features_alpha
++                .load(Relaxed),
++            over_copy_bytes_linear_features_alpha: a
++                .over_copy_bytes_linear_features_alpha
++                .load(Relaxed),
+             over_copies_view_storage: over(OverCause::ViewStorage)[0],
+             over_copy_bytes_view_storage: over(OverCause::ViewStorage)[1],
+             over_copies_pitch: over(OverCause::Pitch)[0],
+@@ -4811,6 +4842,14 @@ pub struct Metrics {
+     pub over_copies_linear_features: u64,
+     /// The bytes of those copies, which count in [`over_copy_bytes`](Self::over_copy_bytes) too.
+     pub over_copy_bytes_linear_features: u64,
++    /// Of [`over_copies_linear_features`](Self::over_copies_linear_features), those of XR10 color (`RGB10A82PXR10`).
++    pub over_copies_linear_features_color: u64,
++    /// The bytes of those XR10 color copies.
++    pub over_copy_bytes_linear_features_color: u64,
++    /// Of [`over_copies_linear_features`](Self::over_copies_linear_features), those of R8 alpha (`R8Unorm`).
++    pub over_copies_linear_features_alpha: u64,
++    /// The bytes of those R8 alpha copies.
++    pub over_copy_bytes_linear_features_alpha: u64,
+     /// Of [`over_copies`](Self::over_copies), those of a texture over a buffer of `PixelFormatView`
+     /// and `ShaderWrite` usage, whose own format the device does not store and which lists a format
+     /// for its views that the device does, where the device makes its linear image plain but not
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index a4dbafd2a9abe57f1b604eba904d01d7038a5d80..e7967a43261b12f4dd1c691379229949eda8026c 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -117,14 +117,65 @@ pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
+ fn idle_long_bytes() -> u64 {
+     static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+     *LIMIT.get_or_init(|| {
+-        std::env::var("M2V_IDLE_LONG_MIB")
++        let bytes = std::env::var("M2V_IDLE_LONG_MIB")
+             .ok()
+             .and_then(|v| v.trim().parse::<u64>().ok())
+             .map(|mib| mib.clamp(64, 1024) << 20)
+-            .unwrap_or(IDLE_LONG_BYTES)
++            .unwrap_or(IDLE_LONG_BYTES);
++        eprintln!("m2v: idle long pool limit = {} MiB", bytes >> 20);
++        bytes
+     })
+ }
+ 
++/// Minimum idle duration before a sole idle-long allocation exceeding [`idle_long_bytes`] is
++/// evicted, fixing the single-block `oldest == newest` blind spot without thrashing a hot block.
++pub(crate) const OVER_BOUND_SINGLE_GUARD_NANOS: u64 = 250_000_000;
++
++/// Maximum number of [`Cause::OverBound`] allocations drained in one idle pass.
++pub(crate) const OVER_BOUND_MAX_PER_PASS: usize = 4;
++
++/// Pure selection of idle-long allocations to evict when a class exceeds `limit`.
++/// - Total idle-long bytes <= `limit`: returns empty.
++/// - `>= 2` entries: evicts oldest first (never the newest) until remaining bytes <= `limit`,
++///   capped at `max_out`.
++/// - `== 1` entry (`oldest == newest`): evicts once idle for at least
++///   [`OVER_BOUND_SINGLE_GUARD_NANOS`].
++pub(crate) fn over_bound_candidates(
++    entries: &[(vk::DeviceMemory, u64, Stamp)],
++    limit: u64,
++    now_at: u64,
++    max_out: usize,
++) -> Vec<vk::DeviceMemory> {
++    if max_out == 0 || entries.is_empty() {
++        return Vec::new();
++    }
++    let mut total: u64 = 0;
++    for &(_, len, _) in entries {
++        total = total.saturating_add(len);
++    }
++    if total <= limit {
++        return Vec::new();
++    }
++    if entries.len() == 1 {
++        let (mem, _, since) = entries[0];
++        if now_at.saturating_sub(since.at) >= OVER_BOUND_SINGLE_GUARD_NANOS {
++            return vec![mem];
++        }
++        return Vec::new();
++    }
++    let mut sorted: Vec<(vk::DeviceMemory, u64, Stamp)> = entries.to_vec();
++    sorted.sort_by_key(|&(_, _, since)| (since.at, since.events));
++    let mut out = Vec::new();
++    for &(mem, len, _) in &sorted[..sorted.len() - 1] {
++        if total <= limit || out.len() >= max_out {
++            break;
++        }
++        out.push(mem);
++        total = total.saturating_sub(len);
++    }
++    out
++}
++
+ /// How soon the block-maker thread reads again a sparse bind that an imported block given back
+ /// waits for ([`bound`]), or the submission that settles an import of host memory given back
+ /// ([`crate::settle`]): either completes with no retirement round to wake the thread where no
+@@ -2919,10 +2970,17 @@ impl Pool {
+         match pass {
+             Pass::Short => Rule::Free(memory, Cause::Short),
+             Pass::Quiet => Rule::Free(memory, Cause::Quiet),
+-            Pass::At(now) => match (state.over_bound(class), idle_due(since, now)) {
++            Pass::At(now) => match (state.over_bound(class, now), idle_due(since, now)) {
+                 (Some(long), _) => Rule::Free(long, Cause::OverBound),
+                 (None, Due::Now) => Rule::Free(memory, Cause::PassedOver),
+-                (None, due) => Rule::KeepUntil(Wake::of(due)),
++                (None, due) => {
++                    let wake = Wake::of(due);
++                    let wake = match state.over_bound_single_wake(class, now) {
++                        Some(guard_due) => wake.min(Wake::of(guard_due)),
++                        None => wake,
++                    };
++                    Rule::KeepUntil(wake)
++                }
+             },
+         }
+     }
+@@ -3585,20 +3643,33 @@ impl State {
+     }
+ 
+     /// Where the idle long allocations of `class`, each longer than [`ALLOCATION_LEN`], hold more
+-    /// than [`IDLE_LONG_BYTES`]: the oldest of them, never the newest.
+-    fn over_bound(&self, class: MemoryClass) -> Option<vk::DeviceMemory> {
+-        let idle_long = (self.allocations[class.index()].iter()).filter(|allocation| {
++    /// than [`idle_long_bytes`]: the oldest of them (never the newest when two or more exist), or
++    /// the sole allocation once it has remained idle for [`OVER_BOUND_SINGLE_GUARD_NANOS`].
++    fn over_bound(&self, class: MemoryClass, now: Stamp) -> Option<vk::DeviceMemory> {
++        let entries: Vec<(vk::DeviceMemory, u64, Stamp)> = self.allocations[class.index()]
++            .iter()
++            .filter(|allocation| {
++                allocation.live == 0 && !allocation.retiring && !allocation.unit()
++            })
++            .map(|allocation| (allocation.memory, allocation.len, allocation.idle_since))
++            .collect();
++        over_bound_candidates(&entries, idle_long_bytes(), now.at, 1)
++            .into_iter()
++            .next()
++    }
++
++    /// Wake deadline when a sole idle-long allocation exceeds [`idle_long_bytes`] but is still
++    /// inside [`OVER_BOUND_SINGLE_GUARD_NANOS`].
++    fn over_bound_single_wake(&self, class: MemoryClass, now: Stamp) -> Option<Due> {
++        let mut iter = self.allocations[class.index()].iter().filter(|allocation| {
+             allocation.live == 0 && !allocation.retiring && !allocation.unit()
+         });
+-        let bytes: u64 = idle_long.clone().map(|allocation| allocation.len).sum();
+-        if bytes <= idle_long_bytes() {
++        let only = iter.next()?;
++        if iter.next().is_some() || only.len <= idle_long_bytes() {
+             return None;
+         }
+-        let age =
+-            |allocation: &&Allocation| (allocation.idle_since.at, allocation.idle_since.events);
+-        let oldest = idle_long.clone().min_by_key(age)?;
+-        let newest = idle_long.max_by_key(age)?;
+-        (oldest.memory != newest.memory).then_some(oldest.memory)
++        let target = only.idle_since.at.saturating_add(OVER_BOUND_SINGLE_GUARD_NANOS);
++        (now.at < target).then_some(Due::At(target))
+     }
+ 
+     /// Takes the allocation of `class` whose memory is `memory` out of the pool, for the caller to
+@@ -4322,6 +4393,53 @@ fn idle_step<'a>(
+     free.ended();
+     let mut state = pool.lock();
+     state.freed[class.index()].note(len, crate::host_time());
++    if cause == Cause::OverBound
++        && let Pass::At(now) = pass
++    {
++        for _ in 1..OVER_BOUND_MAX_PER_PASS {
++            let Some(next_mem) = state.over_bound(class, now) else {
++                break;
++            };
++            let Some((id, since, mut wait)) =
++                (state.find(class, next_mem)).map(|a| (a.id, a.idle_since, a.wait))
++            else {
++                break;
++            };
++            pool.awaiting.store(true, Ordering::SeqCst);
++            drop(state);
++            let over = wait.over(core);
++            state = pool.lock();
++            let Some(next_alloc) = state.find(class, next_mem) else {
++                break;
++            };
++            if next_alloc.id != id || next_alloc.idle_since != since || next_alloc.live != 0 {
++                break;
++            }
++            next_alloc.wait = wait;
++            let Rule::Free(current, Cause::OverBound) = pool.rule(&state, class, pass) else {
++                break;
++            };
++            if current != next_mem {
++                break;
++            }
++            if !over {
++                *held = true;
++                break;
++            }
++            let Some(taken) = state.take_out(class, next_mem) else {
++                break;
++            };
++            pool.settle(&mut state, class);
++            let free = Freeing::begin(pool, &mut state);
++            pool.changed.notify_all();
++            drop(state);
++            let (c2, len2) = (taken.class, taken.len);
++            free_idle(core, taken, Cause::OverBound);
++            free.ended();
++            state = pool.lock();
++            state.freed[c2.index()].note(len2, crate::host_time());
++        }
++    }
+     (state, Idle::Freed)
+ }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/tests/memory.rs b/crates/metal2vulkan-runtime/src/tests/memory.rs
+index 56d73ab5b327069b9799549dcac01ab5ca0360f6..3ae567c773ab9f413854fde506c494d4b6ca2504 100644
+--- a/crates/metal2vulkan-runtime/src/tests/memory.rs
++++ b/crates/metal2vulkan-runtime/src/tests/memory.rs
+@@ -3068,4 +3068,65 @@ mod on_device {
+              its {at16} at 16"
+         );
+     }
++
++    #[test]
++    fn over_bound_evicts_oldest_batch_and_single_after_guard() {
++        use crate::memory::{
++            OVER_BOUND_MAX_PER_PASS, OVER_BOUND_SINGLE_GUARD_NANOS, Stamp, over_bound_candidates,
++        };
++        use ash::vk::Handle;
++        let mib = |n: u64| n << 20;
++        let mem = |id: u64| vk::DeviceMemory::from_raw(id);
++        let stamp = |at: u64, events: u64| Stamp { at, events };
++        let limit = mib(512);
++
++        // 2x 330 MiB > 512 MiB: evicts oldest only, never newest.
++        let two = [
++            (mem(1), mib(330), stamp(10, 1)),
++            (mem(2), mib(330), stamp(20, 2)),
++        ];
++        assert_eq!(
++            over_bound_candidates(&two, limit, 1_000_000_000, OVER_BOUND_MAX_PER_PASS),
++            vec![mem(1)]
++        );
++
++        // Single 600 MiB > 512 MiB: skipped before 250 ms guard, evicted at/after 250 ms.
++        let single = [(mem(10), mib(600), stamp(100_000_000, 1))];
++        assert!(
++            over_bound_candidates(
++                &single,
++                limit,
++                100_000_000 + OVER_BOUND_SINGLE_GUARD_NANOS - 1,
++                OVER_BOUND_MAX_PER_PASS
++            )
++            .is_empty()
++        );
++        assert_eq!(
++            over_bound_candidates(
++                &single,
++                limit,
++                100_000_000 + OVER_BOUND_SINGLE_GUARD_NANOS,
++                OVER_BOUND_MAX_PER_PASS
++            ),
++            vec![mem(10)]
++        );
++
++        // 5x 200 MiB = 1000 MiB > 512 MiB: evicts oldest 3 (leaving 400 MiB <= 512 MiB).
++        let five: Vec<_> = (0..5)
++            .map(|i| (mem(100 + i), mib(200), stamp(10 + i, i)))
++            .collect();
++        assert_eq!(
++            over_bound_candidates(&five, limit, 1_000_000_000, OVER_BOUND_MAX_PER_PASS),
++            vec![mem(100), mem(101), mem(102)]
++        );
++
++        // 7x 200 MiB = 1400 MiB > 512 MiB: capped at OVER_BOUND_MAX_PER_PASS (4), never newest.
++        let seven: Vec<_> = (0..7)
++            .map(|i| (mem(200 + i), mib(200), stamp(10 + i, i)))
++            .collect();
++        assert_eq!(
++            over_bound_candidates(&seven, limit, 1_000_000_000, OVER_BOUND_MAX_PER_PASS),
++            vec![mem(200), mem(201), mem(202), mem(203)]
++        );
++    }
+ }
