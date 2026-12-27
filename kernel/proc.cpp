@@ -2075,6 +2075,14 @@ ShedLevels shed_levels(long total_kb) {
   return l;
 }
 
+// Background daemons packaged as .app bundles inside /System/Library/(Private)Frameworks/
+// (e.g. identityservicesd.app, imagent.app, IMTransferAgent.app) are system daemons, not user UI apps.
+bool is_framework_daemon_app(std::string_view gp) {
+  return gp.find(".app/") != std::string_view::npos &&
+         (gp.starts_with("/System/Library/PrivateFrameworks/") ||
+          gp.starts_with("/System/Library/Frameworks/"));
+}
+
 int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy) {
   if (!path) return -1;
   const std::string_view gp(path);
@@ -2083,7 +2091,8 @@ int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy) {
     if (is_early_shed_appex(path)) return 0;  // on-demand: restarted when asked again
     return pct < levels.interactive_pct ? 0 : -1;
   }
-  if (pct < levels.severe_pct && !is_protected_daemon(path) && gp.find(".app/") == std::string_view::npos &&
+  if (pct < levels.severe_pct && !is_protected_daemon(path) &&
+      (gp.find(".app/") == std::string_view::npos || is_framework_daemon_app(gp)) &&
       (gp.starts_with("/usr/libexec/") || gp.starts_with("/System/Library/"))) {
     // a non-core system daemon binary, never an app or protected daemon
     if (!busy) return 1;
@@ -2188,8 +2197,8 @@ bool is_early_shed_idle_daemon(const char* path, const DirtyState& dirty, int64_
   }
   if (is_protected_daemon(path)) return false;
   const std::string_view gp(path);
-  if (gp.find(".app/") != std::string_view::npos || gp.find(".appex/") != std::string_view::npos)
-    return false;
+  if (gp.find(".appex/") != std::string_view::npos) return false;
+  if (gp.find(".app/") != std::string_view::npos && !is_framework_daemon_app(gp)) return false;
   return gp.starts_with("/usr/libexec/") || gp.starts_with("/System/Library/");
 }
 
@@ -2241,7 +2250,7 @@ bool is_reapable_idle_exit(const char* path, const DirtyState& dirty, const Memo
   const std::string_view gp(path);
   if (gp.find(".appex/") != std::string_view::npos)
     return allow_early_appex && is_early_shed_appex(path);
-  if (gp.find(".app/") != std::string_view::npos) return false;
+  if (gp.find(".app/") != std::string_view::npos && !is_framework_daemon_app(gp)) return false;
   return gp.starts_with("/usr/libexec/") || gp.starts_with("/System/Library/");
 }
 

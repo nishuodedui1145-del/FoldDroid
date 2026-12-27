@@ -666,6 +666,9 @@ int main() {
         {photosPoster, 33, -1}, {photosPoster, 14, -1}, {photosPoster, 11, 0},
         {share, 11, 0},  {folder, 11, 0}, {webkit, 11, -1}, {daemon, 11, -1},
         {webkit, 8, 1},  {daemon, 8, 1},  {app, 8, -1},     {widget, 8, 0},
+        {"/System/Library/PrivateFrameworks/IDS.framework/identityservicesd.app/identityservicesd", 8, 1},
+        {"/System/Library/PrivateFrameworks/IMCore.framework/imagent.app/imagent", 8, 1},
+        {"/System/Library/CoreServices/SpringBoard.app/SpringBoard", 8, -1},
     };
     for (const auto& c : cases) {
       int got = proc::shed_tier(c.path, c.pct, small);
@@ -801,6 +804,9 @@ int main() {
             proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", dirty_d, now) ||
             proc::is_early_shed_idle_daemon("/usr/libexec/idroid-location", idle_d, now) ||
             proc::is_early_shed_idle_daemon("/Applications/Photos.app/Photos", idle_d, now) ||
+            proc::is_early_shed_idle_daemon("/System/Library/CoreServices/SpringBoard.app/SpringBoard", idle_d, now) ||
+            !proc::is_early_shed_idle_daemon("/System/Library/PrivateFrameworks/IDS.framework/identityservicesd.app/identityservicesd", idle_d, now) ||
+            !proc::is_early_shed_idle_daemon("/System/Library/PrivateFrameworks/IMCore.framework/imagent.app/imagent", idle_d, now) ||
             !proc::is_early_shed_idle_daemon("/usr/libexec/duetexpertd", idle_d, now)) {
           printf("is_early_shed_idle_daemon: FAILED\n");
           failures++;
@@ -922,6 +928,14 @@ int main() {
             !proc::is_reapable_idle_exit("/usr/libexec/passd", ready_ie, ms_low, now, 120 * kSec) ||
             proc::is_reapable_idle_exit("/Applications/Photos.app/Photos", ready_ie, ms_default, now,
                                         120 * kSec) ||
+            proc::is_reapable_idle_exit("/System/Library/CoreServices/SpringBoard.app/SpringBoard",
+                                        ready_ie, ms_default, now, 120 * kSec) ||
+            !proc::is_reapable_idle_exit(
+                "/System/Library/PrivateFrameworks/IDS.framework/identityservicesd.app/identityservicesd",
+                ready_ie, ms_default, now, 120 * kSec) ||
+            !proc::is_reapable_idle_exit(
+                "/System/Library/PrivateFrameworks/IMCore.framework/imagent.app/imagent",
+                ready_ie, ms_default, now, 120 * kSec) ||
             proc::is_reapable_idle_exit("/Applications/iDroidAssistant.app/PlugIns/Share.appex/Share",
                                         ready_ie, ms_default, now, 120 * kSec) ||
             proc::is_reapable_idle_exit(

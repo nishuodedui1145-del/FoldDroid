@@ -497,11 +497,16 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (this.link != link && remote != null) tvPhysicalKeys.clear();
         if (mac && this.link != link) cancelContacts(SystemClock.uptimeMillis() * 1000000L);
         int q;
+        boolean visible;
         synchronized (lock) {
             this.link = link;
             q = quarterTurns;
+            visible = surfaceReady || externalHolder != null;
         }
-        if (link != null) link.setDisplayQuarterTurns(q);
+        if (link != null) {
+            link.setDisplayQuarterTurns(q);
+            link.setSurfaceVisible(visible);
+        }
         onConnection(link, 0);
     }
 
@@ -797,15 +802,18 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         boolean hasExternal;
+        PanelLink l;
         synchronized (lock) {
             surfaceReady = true;
             surfaceCleared = false;
             trackpadDrawn = false;
             downSince = SystemClock.uptimeMillis();  // nobody saw how long it has been down
             hasExternal = externalHolder != null;
+            l = link;
         }
         if (!hasExternal) {
             DisplayLink.surface(this, holder.getSurface());
+            if (l != null) l.setSurfaceVisible(true);
             color.target(this);
             syncCursorLayer();
             placeLayer();
@@ -863,6 +871,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             Choreographer.getInstance().removeFrameCallback(tick);
         }
         boolean hasExternal;
+        PanelLink l;
         synchronized (drawLock) {
             synchronized (lock) {
                 surfaceReady = false;
@@ -871,8 +880,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 surfaceCleared = false;
                 trackpadDrawn = false;
                 hasExternal = externalHolder != null;
+                l = link;
             }
             if (!hasExternal) {
+                if (l != null) l.setSurfaceVisible(false);
                 color.target(null);
                 DisplayLink.surface(this, null);
             }
@@ -889,6 +900,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         android.view.Surface activeSurface;
         int layoutW, layoutH;
         boolean targetChanged, routingChanged;
+        PanelLink l;
+        boolean visible;
         synchronized (drawLock) {
             synchronized (lock) {
                 if (holder == externalHolder && width == externalWidth && height == externalHeight) return;
@@ -914,7 +927,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     layoutW = getWidth();
                     layoutH = getHeight();
                 }
+                l = link;
+                visible = surfaceReady || externalHolder != null;
             }
+            if (targetChanged && l != null) l.setSurfaceVisible(visible);
             if (routingChanged) {
                 cancelTouches();
                 zooming = false;

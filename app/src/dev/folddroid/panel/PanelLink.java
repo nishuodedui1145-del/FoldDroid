@@ -268,6 +268,21 @@ final class PanelLink {
         b.putInt(calFlags);
     }
 
+    private boolean surfaceVisible;  // guarded by this: whether PanelView currently has a Surface
+
+    private int pictureMode() {
+        return !surfaceVisible ? 2 : (DisplayLink.LOADED ? 1 : 0);
+    }
+
+    /** Tells the kernel whether this app has a visible surface; mode 2 skips background GPU->CPU readbacks. */
+    synchronized void setSurfaceVisible(boolean visible) {
+        if (surfaceVisible == visible) return;
+        surfaceVisible = visible;
+        if (running && socket != null) {
+            packet(NO_PICTURES).putInt(pictureMode()).putInt(0).putInt(0).putInt(0);
+        }
+    }
+
     private volatile float hingeDegrees = -1;  // what the hinge was last said to be; -1: nothing
     private volatile boolean hingeInner;       // and the screen in use with it
 
@@ -532,8 +547,10 @@ final class PanelLink {
                     firstTouch = true;
                     socket = s;
                     output = out;
-                    // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
-                    if (DisplayLink.LOADED) packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0);
+                    // The pictures the GPU's host shows come as its buffers (DisplayLink), not here;
+                    // when no surface is attached (mode 2), skip CPU scanouts to avoid GPU readbacks.
+                    int mode = pictureMode();
+                    if (mode != 0) packet(NO_PICTURES).putInt(mode).putInt(0).putInt(0).putInt(0);
                     packet(CURSOR_OPT_IN).putInt(1).putInt(0).putInt(0).putInt(0);
                     packet(COLOR_OPT_IN).putInt(1).putInt(0).putInt(0).putInt(0);
                 }

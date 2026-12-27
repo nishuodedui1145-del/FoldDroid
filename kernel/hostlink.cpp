@@ -178,7 +178,8 @@ struct PanelClient {
   int fd;
   bool gone = false;  // its connection ended (under g_lock)
   bool sample_clock = false;  // a client on another clock asked for a time sample
-  bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
+  bool host_shown = true;   // it takes the pictures the GPU's host shows itself too (under g_lock)
+  bool no_pictures = false; // surface hidden: skip CPU scanouts until visible again (under g_lock)
   bool wants_cursor = false;  // opted into 'IDCB'/'IDCP' via 'IDCU' (under g_lock)
   bool wants_color = false;  // opted into 'IDCX' via 'IDCO' (under g_lock)
   bool counted_visible = false;  // persistent display panel registered via IDCU/IDCO (under g_lock)
@@ -359,7 +360,10 @@ void* touch_main(void* arg) {
       memcpy(&in.x, &w[1], 4);
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
+      const bool was_none = client->no_pictures;
       client->host_shown = w[0] == 0;
+      client->no_pictures = w[0] == 2;
+      if (was_none && !client->no_pictures) pthread_cond_broadcast(&g_cond);
       pthread_mutex_unlock(&g_lock);
       continue;
     } else if (magic == kCursorOptInMagic) {
@@ -608,6 +612,7 @@ void* serve_client(void* arg) {
   }
   std::vector<uint8_t> out;
   uint64_t sent_hash = 0;
+  bool was_none = false;
   ScanPacer pacer;
   int sent_power = -1;
   uint32_t sent_brightness = 0;
@@ -650,6 +655,17 @@ void* serve_client(void* arg) {
       if (gone || power_changed || client.sample_clock || sensor || cursor_img || cursor_pos_changed ||
           color_changed || changed_pad() != kGamepads || changed_led() != kKeyboards) break;
 
+      if (client.no_pictures) {
+        was_none = true;
+        seen = g_changes;
+        seen_host = g_host_changes;
+        pthread_cond_wait(&g_cond, &g_lock);
+        continue;
+      }
+      if (was_none) {
+        was_none = false;
+        if (client.host_shown) seen = g_changes - 1;
+      }
       if (g_changes == seen) {
         pthread_cond_wait(&g_cond, &g_lock);
         continue;
