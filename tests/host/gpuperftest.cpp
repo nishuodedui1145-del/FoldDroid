@@ -802,19 +802,19 @@ void test_mt6991_cpuset_and_hotplug() {
     fake.allowed = {0, 1, 2, 3, 4, 5, 6};
     GpuPerf perf(seam_say, test_seams());
     perf.init();
-    check(!perf.has_p_cores(),
-          "policy7 already offline before startup cannot be observed from sysfs");
+    check(perf.has_p_cores() && perf.pin_core_only() && joined(perf.p_cpus()) == "4,5,6",
+          "policy7 already offline before startup starts in core-only mode on 4-6");
 
     fake.policies = mt6991();
     fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
     perf.apply_placement();
-    check(perf.has_p_cores() && joined(perf.p_cpus()) == "4,5,6,7",
-          "once cpu7 comes online, policy7 is observed and pinning enables on 4-7");
+    check(perf.has_p_cores() && !perf.pin_core_only() && joined(perf.p_cpus()) == "4,5,6,7",
+          "once cpu7 comes online, policy7 is observed and full pinning enables on 4-7");
 
     fake.policies = {{2400000, {0, 1, 2, 3}}, {3300000, {4, 5, 6}}};
     fake.allowed = {0, 1, 2, 3, 4, 5, 6};
     perf.apply_placement();
-    check(perf.has_p_cores() && joined(perf.p_cpus()) == "4,5,6",
+    check(perf.has_p_cores() && !perf.pin_core_only() && joined(perf.p_cpus()) == "4,5,6",
           "a later hotplug offline of cpu7 now remembers policy7 and stays pinned on 4-6");
   }
 }
@@ -1799,7 +1799,8 @@ void test_policy_cache_and_unpinned_ttl() {
   };
   seams.now = []() { return fake.now; };
 
-  GpuPerf perf(seam_say, seams);
+  struct NoopLog { static void say(const char*, ...) {} };
+  GpuPerf perf(&NoopLog::say, seams);
   perf.set_allow_core_only(false);
   perf.init();
   check(perf.policy_reads() == 1 && fake.policy_calls == 1,
