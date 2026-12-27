@@ -10,10 +10,13 @@
   No flashing. No root. No CPU emulation.
 </p>
 
+> **FoldDroid Z Fold 8 + iPhone Duo Demo (v2.11):** [Download / Watch `FoldDroid-ZFold8-Duo-Demo.mp4`](https://github.com/nishuodedui1145-del/FoldDroid/releases/download/v2.11/FoldDroid-ZFold8-Duo-Demo.mp4) (55 MB, 25.9 s — cover/inner screen switching, About This Phone, Home Screen, Control Center) · [Release `v2.11`](https://github.com/nishuodedui1145-del/FoldDroid/releases/tag/v2.11)
+
 <p align="center">
   <a href="https://idroid.run/">Website</a> ·
   <a href="https://github.com/tiann/iDroid/releases/latest">Download APK</a> ·
   <a href="https://youtube.com/shorts/Af5EwiU-crM">Demo Video</a> ·
+  <a href="https://github.com/nishuodedui1145-del/FoldDroid/releases/tag/v2.11">FoldDroid Z Fold 8 Demo (MP4)</a> ·
   <a href="KNOWN-ISSUES.md">Known Issues</a> ·
   <a href="https://github.com/tiann/iDroid/discussions">Discussions</a>
 </p>
