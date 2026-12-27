@@ -1783,23 +1783,16 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
      let surface = window.surface();
      let mut presenting = Presenting::new(window.port());
      let mut retry = None;
-@@ -355,7 +396,14 @@ fn run(window: &Window, mut native: NativeWindow) {
+@@ -355,7 +396,7 @@ fn run(window: &Window, mut native: NativeWindow) {
          if let Work::Replace(next) = work {
              // The host can delete the old reader once the last producer has gone.
              drop(presenting);
 -            drop(std::mem::replace(&mut native, next.native));
 +            drop(std::mem::replace(&mut target.native, next.native));
-+            if let Some(ref mut sink) = target.ahb_sink {
-+                let (w, h) = target.native.pixels();
-+                if w > 0 && h > 0 {
-+                    sink.width = w;
-+                    sink.height = h;
-+                }
-+            }
              presenting = Presenting::new(window.port());
              let _ = next.done.send(());
              continue;
-@@ -365,9 +413,9 @@ fn run(window: &Window, mut native: NativeWindow) {
+@@ -365,9 +406,9 @@ fn run(window: &Window, mut native: NativeWindow) {
              let Some(sink) = window.sink() else {
                  continue;
              };
@@ -1811,7 +1804,7 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
          let layout = geometry::layout(
              (f64::from(width), f64::from(height)),
              1.0,
-@@ -386,7 +434,7 @@ fn run(window: &Window, mut native: NativeWindow) {
+@@ -386,7 +427,7 @@ fn run(window: &Window, mut native: NativeWindow) {
          }
      }
      drop(presenting);
