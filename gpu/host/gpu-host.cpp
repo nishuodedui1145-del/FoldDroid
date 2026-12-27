@@ -764,7 +764,7 @@ class Host {
           if (!display) {
             display = true;
             pthread_setname_np(pthread_self(), "display-link-rx");
-            perf_.boost_tid(static_cast<int32_t>(syscall(SYS_gettid)), -8, true);
+            perf_.place_thread(static_cast<int32_t>(syscall(SYS_gettid)), "display-link-rx");
           }
           uint64_t now = 0;
           const double start = g_verbose ? trace_now_ms() : 0;

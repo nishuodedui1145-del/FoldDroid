@@ -1438,9 +1438,12 @@ static void serve(int fd) {
 }
 
 // Pins the calling thread to the performance clusters (every cpufreq policy faster than
-// the slowest by 10%), when there are at least four of those CPUs; a homogeneous host is
-// left alone. The mask is intersected with the thread's inherited affinity.
+// the slowest by 10%), when there are at least two of those CPUs (IDROID_NO_DISPLAY_PIN=1
+// opts out); a homogeneous host is left alone. The mask is intersected with the thread's
+// inherited affinity.
 static void pin_to_perf_cores(void) {
+  const char* no_pin = getenv("IDROID_NO_DISPLAY_PIN");
+  if (no_pin && strcmp(no_pin, "1") == 0) return;
   struct { long khz; cpu_set_t mask; } pols[16];
   int npol = 0;
   long min_khz = 0, max_khz = 0;
@@ -1488,11 +1491,17 @@ static void pin_to_perf_cores(void) {
   CPU_ZERO(&want);
   for (int i = 0; i < npol; ++i)
     if (pols[i].khz > min_khz + min_khz / 20) CPU_OR(&want, &want, &pols[i].mask);
-  if (CPU_COUNT(&want) < 4) return;
+  if (CPU_COUNT(&want) < 2) return;
   cpu_set_t cur, eff;
   if (sched_getaffinity(0, sizeof cur, &cur) != 0) return;
   CPU_AND(&eff, &want, &cur);
-  if (CPU_COUNT(&eff) > 0) sched_setaffinity(0, sizeof eff, &eff);
+  if (CPU_COUNT(&eff) > 0) {
+    if (sched_setaffinity(0, sizeof eff, &eff) == 0) {
+      LOGI("display link: pinned to %d P core(s)", CPU_COUNT(&eff));
+    } else {
+      LOGI("display link: pin to %d P core(s) failed: %s", CPU_COUNT(&eff), strerror(errno));
+    }
+  }
 }
 
 static void* listen_main(void* arg) {

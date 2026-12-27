@@ -64,6 +64,7 @@ struct GpuPolicy {
 // saying how they were read, for the log.
 struct GpuPlan {
   bool has_p_cores = false;
+  bool pin_core_only = false;
   std::vector<int> cpus;
   long min_khz = 0;
   long max_khz = 0;
@@ -127,7 +128,8 @@ inline std::vector<int> gpu_process_allowed(const std::vector<std::vector<int>>&
 // hardware P-core floor are evaluated against the full hardware policies before intersecting with
 // `allowed`, so heterogeneous SoCs keep their P set when Android excludes efficiency cores or
 // takes one prime core offline on a 4-P-core SoC (while still requiring at least 3 live P cores).
-inline GpuPlan gpu_plan(const std::vector<GpuPolicy>& policies, const std::vector<int>& allowed) {
+inline GpuPlan gpu_plan(const std::vector<GpuPolicy>& policies, const std::vector<int>& allowed,
+                        bool allow_core_only = true) {
   GpuPlan plan;
   std::vector<GpuPolicy> valid;
   std::unordered_set<int> hw_cpus;
@@ -199,8 +201,20 @@ inline GpuPlan gpu_plan(const std::vector<GpuPolicy>& policies, const std::vecto
     return plan;
   }
   // Hardware topology floor: chips built with fewer than four performance cores (such as 2P+6E
-  // or 3P+5E layouts) stay unpinned so frame threads do not contend on two or three fast cores.
+  // or 3P+5E layouts) enable core-only pinning for the <=5 core frame threads when allowed, or
+  // stay unpinned when disabled (IDROID_GPU_CORE_PIN=0).
   if (hw_p_set.size() < 4) {
+    if (allow_core_only && hw_p_set.size() >= 2 && p_set.size() >= 2) {
+      plan.cpus.assign(p_set.begin(), p_set.end());
+      std::sort(plan.cpus.begin(), plan.cpus.end());
+      plan.has_p_cores = true;
+      plan.pin_core_only = true;
+      snprintf(line, sizeof line,
+               "the core-only P set is %zu of the %zu CPUs that may run (%ld to %ld MHz)",
+               plan.cpus.size(), total, hw_min_khz / 1000, hw_max_khz / 1000);
+      plan.why = line;
+      return plan;
+    }
     snprintf(line, sizeof line, "none (the P set is %zu of %zu CPUs: fewer than four)",
              hw_p_set.size(), hw_cpus.size());
     plan.why = line;
@@ -260,6 +274,16 @@ class GpuPerf {
 
   // Whether a placement is planned at all.
   bool has_p_cores() const { return plan_.has_p_cores; }
+  bool pin_core_only() const { return plan_.pin_core_only; }
+  bool allow_core_only() const { return allow_core_only_; }
+  void set_allow_core_only(bool allow) {
+    std::lock_guard<std::mutex> hold(lock_);
+    if (allow_core_only_ == allow) return;
+    allow_core_only_ = allow;
+    planned_ = false;
+    boosted_.clear();
+    placed_at_ = {};
+  }
   const std::vector<int>& p_cpus() const { return plan_.cpus; }
   const std::vector<int>& allowed_cpus() const { return last_allowed_; }
   bool has_pending_scan() const { return pending_scan_.load(std::memory_order_relaxed); }
@@ -330,7 +354,10 @@ class GpuPerf {
         bg_refused_.erase(t.tid);
         reconcile_managed_comm_locked(t.tid, t.comm);
         auto it = boosted_.find(t.tid);
-        if (it != boosted_.end() && it->second == t.comm && affinity_intact_locked(t.tid)) continue;
+        const bool want_pin = should_pin_thread_locked(&t.comm, true);
+        if (it != boosted_.end() && it->second == t.comm &&
+            affinity_intact_locked(t.tid, want_pin))
+          continue;
         Refusal refused;
         if (boost_tid_locked(t.tid, frame_thread_nice(t.comm), true, &refused, &t.comm)) {
           boosted_[t.tid] = t.comm;
@@ -384,7 +411,9 @@ class GpuPerf {
     bg_refused_.erase(tid);
     reconcile_managed_comm_locked(tid, comm);
     auto it = boosted_.find(tid);
-    if (it != boosted_.end() && it->second == comm && affinity_intact_locked(tid)) return true;
+    const bool want_pin = should_pin_thread_locked(&comm, true);
+    if (it != boosted_.end() && it->second == comm && affinity_intact_locked(tid, want_pin))
+      return true;
     Refusal refused;
     if (boost_tid_locked(tid, frame_thread_nice(comm), true, &refused, &comm)) {
       boosted_[tid] = comm;
@@ -404,11 +433,13 @@ class GpuPerf {
   static constexpr int kCoreFrameNice = -8;
   static constexpr int kAuxFrameNice = -4;
 
-  static int frame_thread_nice(const std::string& comm) {
+  static bool is_core_frame_thread(const std::string& comm) {
     const auto kind = FrameHint::classify_comm(comm.c_str());
-    return kind == FrameHint::ThreadKind::kWindow || kind == FrameHint::ThreadKind::kFrame
-               ? kCoreFrameNice
-               : kAuxFrameNice;
+    return kind == FrameHint::ThreadKind::kWindow || kind == FrameHint::ThreadKind::kFrame;
+  }
+
+  static int frame_thread_nice(const std::string& comm) {
+    return is_core_frame_thread(comm) ? kCoreFrameNice : kAuxFrameNice;
   }
 
   // Whether `comm` is a thread whose work is a frame's: listed by name, because Linux truncates a
@@ -525,11 +556,17 @@ class GpuPerf {
     if (it->second.comm != comm) managed_affinity_.erase(it);
   }
 
+  bool should_pin_thread_locked(const std::string* comm, bool pin_p) const {
+    if (!pin_p || !plan_.has_p_cores) return false;
+    if (!plan_.pin_core_only) return true;
+    return comm && is_core_frame_thread(*comm);
+  }
+
   bool boost_tid_locked(int32_t tid, int nice_val, bool pin_p, Refusal* refused,
                         const std::string* comm) {
-    const bool pin = pin_p && plan_.has_p_cores;
+    const bool pin = should_pin_thread_locked(comm, pin_p);
     const bool restore =
-        pin_p && !plan_.has_p_cores && !last_allowed_.empty() && !affinity_intact_locked(tid);
+        pin_p && !pin && !last_allowed_.empty() && !affinity_intact_locked(tid, false);
     Refusal r;
     if (seams_.set_nice(tid, nice_val) != 0) {
       r.refused = true;
@@ -553,9 +590,9 @@ class GpuPerf {
   }
 
   // Whether a thread already holds the target affinity mask, or has never had its affinity
-  // narrowed by GpuPerf when placement is disabled.
-  bool affinity_intact_locked(int32_t tid) const {
-    if (!plan_.has_p_cores) {
+  // narrowed by GpuPerf when pinning is disabled for that thread.
+  bool affinity_intact_locked(int32_t tid, bool want_pin) const {
+    if (!want_pin) {
       auto it = managed_affinity_.find(tid);
       if (it == managed_affinity_.end() || last_allowed_.empty()) return true;
       if (it->second.cpus != last_allowed_) return false;
@@ -748,8 +785,9 @@ class GpuPerf {
       placed_at_ = {};
     }
     merge_policies_locked(seams_.policies());
-    GpuPlan next = gpu_plan(observed_policies_, last_allowed_);
+    GpuPlan next = gpu_plan(observed_policies_, last_allowed_, allow_core_only_);
     const bool changed = !was_planned || next.has_p_cores != plan_.has_p_cores ||
+                         next.pin_core_only != plan_.pin_core_only ||
                          next.cpus != plan_.cpus || next.why != plan_.why;
     plan_ = std::move(next);
     if (changed) {
@@ -757,14 +795,16 @@ class GpuPerf {
         say_("the CPU placement: %s", plan_.why.c_str());
       } else {
         std::string cpus = format_cpus(plan_.cpus);
-        say_("the CPU placement: %s; the frame threads get nice -8 on cpu %s", plan_.why.c_str(),
-             cpus.c_str());
+        say_("the CPU placement: %s; %s get nice -8 on cpu %s", plan_.why.c_str(),
+             plan_.pin_core_only ? "the core frame threads" : "the frame threads", cpus.c_str());
       }
     }
     return was_planned;
   }
 
   void defaults() {
+    const char* core_pin = getenv("IDROID_GPU_CORE_PIN");
+    allow_core_only_ = !(core_pin && strcmp(core_pin, "0") == 0);
     seams_.policies = &GpuPerf::sysfs_policies;
     seams_.online_cpus = &GpuPerf::sys_online_cpus;
     seams_.for_each_task_tid = &GpuPerf::sys_for_each_task_tid;
@@ -938,6 +978,7 @@ class GpuPerf {
     std::vector<int> cpus;
   };
   bool planned_ = false;
+  bool allow_core_only_ = true;
   std::vector<int> last_allowed_;  // under lock: sorted allowed CPUs from the last plan
   // Under lock: cached online CPUs and witness TIDs from the last full allowed-CPU scan so
   // restricted cpusets (where union != online) do not re-walk /proc/self/task during cooldown.

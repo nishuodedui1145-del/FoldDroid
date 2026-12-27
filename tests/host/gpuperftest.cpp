@@ -152,10 +152,15 @@ void test_no_plan() {
   check(gpu_plan({{2000000, {0, 1, 2, 3}}, {2100000, {4, 5, 6, 7}}}, {0, 1, 2, 3, 4, 5, 6, 7}).why ==
             "none (a symmetric CPU: 8 CPUs at 2000000 kHz)",
         "clusters within a tenth are one speed");
-  // Two fast CPUs of eight: the four frame threads would wait for each other.
-  check(gpu_plan({{1000000, {2, 3, 4, 5, 6, 7}}, {3000000, {0, 1}}}, {0, 1, 2, 3, 4, 5, 6, 7}).why ==
-            "none (the P set is 2 of 8 CPUs: fewer than four)",
-        "a P set of two is no placement");
+  // Two fast CPUs of eight: with core-only disabled they stay unpinned; enabled pins only core threads.
+  check(gpu_plan({{1000000, {2, 3, 4, 5, 6, 7}}, {3000000, {0, 1}}}, {0, 1, 2, 3, 4, 5, 6, 7},
+                 false)
+                .why == "none (the P set is 2 of 8 CPUs: fewer than four)",
+        "a P set of two is no placement when core-only is disabled");
+  GpuPlan two_core =
+      gpu_plan({{1000000, {2, 3, 4, 5, 6, 7}}, {3000000, {0, 1}}}, {0, 1, 2, 3, 4, 5, 6, 7});
+  check(two_core.has_p_cores && two_core.pin_core_only && joined(two_core.cpus) == "0,1",
+        "a P set of two enables core-only placement by default");
 }
 
 void test_online_cpus() {
@@ -822,34 +827,63 @@ void test_small_pcore_topologies_stay_unpinned() {
       {1800000, {0, 1, 2, 3, 4}}, {2500000, {5, 6}}, {3000000, {7}}};
   for (const auto& topo : {three_p_two_cluster, three_p_tri_cluster}) {
     GpuPlan full = gpu_plan(topo, {0, 1, 2, 3, 4, 5, 6, 7});
-    check(!full.has_p_cores && full.why == "none (the P set is 3 of 8 CPUs: fewer than four)",
-          "genuine 3P+5E topology stays unpinned with all cores allowed");
-    GpuPlan p_only = gpu_plan(topo, {5, 6, 7});
+    check(full.has_p_cores && full.pin_core_only && joined(full.cpus) == "5,6,7",
+          "genuine 3P+5E topology uses core-only P-core pinning with all cores allowed");
+    GpuPlan full_off = gpu_plan(topo, {0, 1, 2, 3, 4, 5, 6, 7}, false);
+    check(!full_off.has_p_cores &&
+              full_off.why == "none (the P set is 3 of 8 CPUs: fewer than four)",
+          "genuine 3P+5E topology stays unpinned when core-only is disabled");
+    GpuPlan p_only = gpu_plan(topo, {5, 6, 7}, false);
     check(!p_only.has_p_cores && p_only.why == "none (the P set is 3 of 8 CPUs: fewer than four)",
-          "genuine 3P+5E topology stays unpinned even with E cores excluded");
+          "genuine 3P+5E topology stays unpinned with E cores excluded when core-only is disabled");
   }
 
-  // Genuine 2P+6E topology stays unpinned.
+  // Genuine 2P+6E topology uses core-only pinning by default, and stays unpinned when disabled.
   const std::vector<GpuPolicy> two_p = {{1800000, {0, 1, 2, 3, 4, 5}}, {2600000, {6, 7}}};
   GpuPlan two_p_full = gpu_plan(two_p, {0, 1, 2, 3, 4, 5, 6, 7});
-  check(!two_p_full.has_p_cores &&
-            two_p_full.why == "none (the P set is 2 of 8 CPUs: fewer than four)",
-        "genuine 2P+6E topology stays unpinned with all cores allowed");
-  GpuPlan two_p_only = gpu_plan(two_p, {6, 7});
+  check(two_p_full.has_p_cores && two_p_full.pin_core_only && joined(two_p_full.cpus) == "6,7",
+        "genuine 2P+6E topology enables core-only pinning with all cores allowed");
+  GpuPlan two_p_off = gpu_plan(two_p, {0, 1, 2, 3, 4, 5, 6, 7}, false);
+  check(!two_p_off.has_p_cores &&
+            two_p_off.why == "none (the P set is 2 of 8 CPUs: fewer than four)",
+        "genuine 2P+6E topology stays unpinned when core-only is disabled");
+  GpuPlan two_p_only = gpu_plan(two_p, {6, 7}, false);
   check(!two_p_only.has_p_cores &&
             two_p_only.why == "none (the P set is 2 of 8 CPUs: fewer than four)",
-        "genuine 2P+6E topology stays unpinned even with E cores excluded");
+        "genuine 2P+6E topology stays unpinned even with E cores excluded when core-only is disabled");
 
   Fake fake;
   g = &fake;
-  fake.policies = three_p_tri_cluster;
+  fake.policies = two_p;
   fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
-  fake.threads = {{101, "reims-vgpu.wind"}};
+  fake.threads = {
+      {101, "reims-vgpu.wind"}, {102, "m2v-submit"},     {103, "m2v-complete"},
+      {104, "gpu-service"},     {105, "display-link-rx"}, {106, "rvg-queue-0"},
+      {107, "rvg-lane-0"},      {108, "gpu-client-0"},   {109, "rvg-compile-0"},
+  };
   GpuPerf perf(seam_say, test_seams());
   perf.init();
   perf.apply_placement();
-  check(!perf.has_p_cores() && fake.nices.size() == 1 && fake.pins.empty(),
-        "3P+5E gets render priority with zero affinity pins");
+  check(perf.has_p_cores() && perf.pin_core_only() && joined(perf.p_cpus()) == "6,7",
+        "2P+6E enables core-only P-core plan on CPUs 6-7");
+  for (int32_t core : {101, 102, 103, 104, 105}) {
+    check(joined(fake.affinities[core]) == "6,7",
+          "2P+6E core-only pins core frame thread to P cores");
+  }
+  for (int32_t aux : {106, 107, 108, 109}) {
+    check(fake.affinities.count(aux) == 0,
+          "2P+6E core-only does not pin auxiliary or compile threads");
+  }
+  // Disabling core-only restores previously pinned core threads back to all allowed CPUs.
+  perf.set_allow_core_only(false);
+  fake.now += std::chrono::seconds(1);
+  perf.apply_placement();
+  check(!perf.has_p_cores() && !perf.pin_core_only(),
+        "set_allow_core_only(false) disables 2P+6E core-only pinning");
+  for (int32_t core : {101, 102, 103, 104, 105}) {
+    check(joined(fake.affinities[core]) == "0,1,2,3,4,5,6,7",
+          "disabling core-only restores pinned core thread affinity");
+  }
 }
 
 void test_staged_cpu_recovery_while_unpinned() {
@@ -1225,18 +1259,21 @@ void test_managed_affinity_recycled_tids_and_client_rename() {
 void test_compile_thread_deprioritized() {
   Fake fake;
   g = &fake;
-  // Two-prime-core SoC (e.g. SM8750: 6x 3.53 GHz + 2x 4.47 GHz): no P-core pinning, frame
-  // threads still get nice -8, and compile workers stay at kCompileNice (0) without pinning.
+  // Two-prime-core SoC (e.g. SM8750: 6x 3.53 GHz + 2x 4.47 GHz): core-only P-core pinning pins
+  // m2v-submit (nice -8) onto 6-7 while compile workers stay at kCompileNice (0) without pinning.
   fake.policies = {{3532800, {0, 1, 2, 3, 4, 5}}, {4473600, {6, 7}}};
   fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
   fake.threads = {{201, "m2v-submit"}, {202, "rvg-compile-0"}, {203, "rvg-compile-5"},
                   {204, "reims-vgpu.grap"}, {205, "rvg-views-age"}};
   GpuPerf perf(seam_say, test_seams());
   perf.init();
-  check(!perf.has_p_cores(), "2-of-8 prime cluster disables P-core pinning");
+  check(perf.has_p_cores() && perf.pin_core_only() && joined(perf.p_cpus()) == "6,7",
+        "2-of-8 prime cluster enables core-only P-core pinning");
   fake.now = std::chrono::steady_clock::time_point(std::chrono::seconds(30));
   perf.apply_placement();
-  check(fake.pins.empty(), "neither frame nor compile threads are pinned on 2-prime SoC");
+  check(fake.pins.size() == 1 && fake.pins[0].first == 201 &&
+            joined(fake.pins[0].second) == "6,7",
+        "only core frame thread m2v-submit is pinned on 2-prime SoC, not compile threads");
   check(GpuPerf::kCompileNice == 0, "on-demand compile workers stay at normal nice 0");
   check(fake.nices == std::vector<std::pair<int32_t, int>>({
                           {201, -8},
