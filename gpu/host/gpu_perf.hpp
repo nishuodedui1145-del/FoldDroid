@@ -129,7 +129,7 @@ inline std::vector<int> gpu_process_allowed(const std::vector<std::vector<int>>&
 // `allowed`, so heterogeneous SoCs keep their P set when Android excludes efficiency cores or
 // takes one prime core offline on a 4-P-core SoC (while still requiring at least 3 live P cores).
 inline GpuPlan gpu_plan(const std::vector<GpuPolicy>& policies, const std::vector<int>& allowed,
-                        bool allow_core_only = true, bool force_core_only = false) {
+                        bool allow_core_only = true) {
   GpuPlan plan;
   std::vector<GpuPolicy> valid;
   std::unordered_set<int> hw_cpus;
@@ -204,18 +204,6 @@ inline GpuPlan gpu_plan(const std::vector<GpuPolicy>& policies, const std::vecto
   // or 3P+5E layouts) enable core-only pinning for the <=5 core frame threads when allowed, or
   // stay unpinned when disabled (IDROID_GPU_CORE_PIN=0).
   if (hw_p_set.size() < 4) {
-    // On all-big-core 2+6 SoCs (e.g. SM8750 / SM8850 Oryon, where the secondary cluster is
-    // >= 3.0 GHz), pinning core frame threads onto only 2 prime cores creates contention while
-    // leaving 6 fast big cores unused. Stay unpinned (keeping nice -8 + ADPF) unless forced
-    // via IDROID_GPU_CORE_PIN=1.
-    if (hw_min_khz >= 3000000 && !force_core_only) {
-      snprintf(line, sizeof line,
-               "none (all-big-core %zu-P-core SoC: %zu CPUs, min cluster %ld MHz >= 3000 MHz; "
-               "keeping nice -8 + ADPF unpinned)",
-               hw_p_set.size(), total, hw_min_khz / 1000);
-      plan.why = line;
-      return plan;
-    }
     if (allow_core_only && hw_p_set.size() >= 2 && p_set.size() >= 2) {
       plan.cpus.assign(p_set.begin(), p_set.end());
       std::sort(plan.cpus.begin(), plan.cpus.end());
@@ -820,7 +808,7 @@ class GpuPerf {
       merge_policies_locked(seams_.policies());
       policies_loaded_ = !observed_policies_.empty();
     }
-    GpuPlan next = gpu_plan(observed_policies_, last_allowed_, allow_core_only_, force_core_only_);
+    GpuPlan next = gpu_plan(observed_policies_, last_allowed_, allow_core_only_);
     const bool changed = !was_planned || next.has_p_cores != plan_.has_p_cores ||
                          next.pin_core_only != plan_.pin_core_only ||
                          next.cpus != plan_.cpus || next.why != plan_.why;
@@ -840,7 +828,6 @@ class GpuPerf {
   void defaults() {
     const char* core_pin = getenv("IDROID_GPU_CORE_PIN");
     allow_core_only_ = !(core_pin && strcmp(core_pin, "0") == 0);
-    force_core_only_ = (core_pin && strcmp(core_pin, "1") == 0);
     seams_.policies = &GpuPerf::sysfs_policies;
     seams_.online_cpus = &GpuPerf::sys_online_cpus;
     seams_.for_each_task_tid = &GpuPerf::sys_for_each_task_tid;
@@ -1015,7 +1002,6 @@ class GpuPerf {
   };
   bool planned_ = false;
   bool allow_core_only_ = true;
-  bool force_core_only_ = false;
   std::vector<int> last_allowed_;  // under lock: sorted allowed CPUs from the last plan
   // Under lock: cached online CPUs and witness TIDs from the last full allowed-CPU scan so
   // restricted cpusets (where union != online) do not re-walk /proc/self/task during cooldown.

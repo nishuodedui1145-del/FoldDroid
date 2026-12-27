@@ -308,7 +308,7 @@ final class DuoHinge implements SensorEventListener {
     private void onSamsungDeviceMode(int mode) {
         if (mode == 1) {
             // Hall-effect shut: drive a crisp fast close to 0 deg immediately.
-            if (logContinuous || (samsungLog != null && samsungLog.isStreaming())) {
+            if (logContinuous) {
                 if (!logContinuous) {
                     logContinuous = true;
                     continuous = true;
@@ -465,7 +465,7 @@ final class DuoHinge implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent e) {
-        if (logContinuous || (samsungLog != null && samsungLog.isStreaming())) return;
+        if (logContinuous) return;
         float d = Math.max(0f, Math.min(180f, Math.round(e.values[0])));
         if (d == degrees) return;
         degrees = d;

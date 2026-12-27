@@ -768,11 +768,10 @@ final class Gpu {
         if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
         else {
             long ramKib = hostRamKib();
-            // With #5338 shared dma-buf + #5372 32 MiB Private units, 512 MiB idle-long
-            // triggers foreground lmkd kills on 12 GB phones (11.35 GB usable). Cap 12 GB
-            // class devices at 128 MiB and reserve 512 MiB for 16 GB+ (>= 14 GiB) devices.
+            // With #5338 shared dma-buf on 12 GB phones (11.35 GB usable), cap idle-long at
+            // 256 MiB to preserve MemAvailable headroom and reserve 512 MiB for 16 GB+ (>= 14 GiB).
             if (ramKib >= 14L * 1024 * 1024) b.environment().put("M2V_IDLE_LONG_MIB", "512");
-            else if (ramKib >= 10L * 1024 * 1024) b.environment().put("M2V_IDLE_LONG_MIB", "128");
+            else if (ramKib >= 10L * 1024 * 1024) b.environment().put("M2V_IDLE_LONG_MIB", "256");
         }
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         b.environment().put(ShaderPrecompile.ENV, ShaderPrecompile.dir(dir).getPath());

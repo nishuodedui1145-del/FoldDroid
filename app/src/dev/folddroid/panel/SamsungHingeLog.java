@@ -38,12 +38,7 @@ final class SamsungHingeLog {
 
     /** Clean up any orphaned sensors-hal logcat (ppid == 1) and exec logcat directly so destroy() kills it. */
     private static final String ORPHAN_CLEAN_AND_EXEC =
-            "for p in /proc/[0-9]*; do "
-            + "[ -r \"$p/stat\" ] && [ -r \"$p/cmdline\" ] || continue; "
-            + "ppid=$(awk '{print $4}' \"$p/stat\" 2>/dev/null); "
-            + "[ \"$ppid\" = \"1\" ] || continue; "
-            + "tr '\\0' ' ' < \"$p/cmdline\" 2>/dev/null | grep -q 'sensors-hal:I' && kill \"${p#/proc/}\" 2>/dev/null; "
-            + "done; exec logcat -v raw -T 1 -s sensors-hal:I";
+            "pkill -P 1 -f 'sensors-hal:I' 2>/dev/null; exec logcat -v raw -T 1 -s sensors-hal:I 2>/dev/null";
 
     // Verified against live Galaxy Z Fold 8 (SM-F971Q, Android 17) sensors-hal:I output:
     //   ]folding_angle ts=123456789000 ns value [ 142/ ...
