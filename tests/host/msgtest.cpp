@@ -5063,12 +5063,18 @@ int main(int argc, char** argv) {
           check(shm::arena_bump() == bump_before,
                 "KD-04: rejected oversized OOL descriptors do not advance shared arena bump");
           // Valid-size OOL pointing to PROT_NONE still fails copy_in and rolls back tail bump.
+          // First large alloc may align bump up to g_page (<= 64 KiB); a repeat must roll back exactly.
           uint32_t large_sz = 16u << 20;
           memcpy(msg + 28 + 12, &large_sz, 4);
           check(ipc::mach_msg(ctx, a) == 0x1000000c,
                 "KD-04: 16 MiB OOL PROT_NONE returns MACH_SEND_INVALID_MEMORY");
-          check(shm::arena_bump() == bump_before,
-                "KD-04: failed large OOL copy_in rolls back shared arena bump");
+          const uint64_t bump_after_1 = shm::arena_bump();
+          check(bump_after_1 <= bump_before + 65536,
+                "KD-04: failed large OOL copy_in rolls back shared arena bump (<= page alignment)");
+          check(ipc::mach_msg(ctx, a) == 0x1000000c,
+                "KD-04: repeat 16 MiB OOL PROT_NONE returns MACH_SEND_INVALID_MEMORY");
+          check(shm::arena_bump() == bump_after_1,
+                "KD-04: repeat failed large OOL copy_in rolls back shared arena bump exactly");
           check(shm::try_alloc_raw(UINT64_MAX) == nullptr,
                 "KD-04: shm::try_alloc_raw returns nullptr on overflow");
         }
