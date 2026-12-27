@@ -97,20 +97,5 @@ public final class DuoTurnsTest {
                 throw new AssertionError("expected continuous sample for " + c);
         }
 
-        // Ease-out angle interpolation for opening (86 -> 180) and closing (84 -> 0).
-        if (Math.abs(DuoTurns.easeOutAngle(86f, 180f, 0f) - 86f) > 1e-4f)
-            throw new AssertionError("easeOut open t=0");
-        if (Math.abs(DuoTurns.easeOutAngle(86f, 180f, 1f) - 180f) > 1e-4f)
-            throw new AssertionError("easeOut open t=1");
-        float openMid = DuoTurns.easeOutAngle(86f, 180f, 0.5f);
-        if (!(openMid > 133f && openMid < 180f))
-            throw new AssertionError("easeOut open midpoint: " + openMid);
-        if (Math.abs(DuoTurns.easeOutAngle(84f, 0f, 0f) - 84f) > 1e-4f)
-            throw new AssertionError("easeOut close t=0");
-        if (Math.abs(DuoTurns.easeOutAngle(84f, 0f, 1f) - 0f) > 1e-4f)
-            throw new AssertionError("easeOut close t=1");
-        float closeMid = DuoTurns.easeOutAngle(84f, 0f, 0.5f);
-        if (!(closeMid > 0f && closeMid < 42f))
-            throw new AssertionError("easeOut close midpoint: " + closeMid);
     }
 }

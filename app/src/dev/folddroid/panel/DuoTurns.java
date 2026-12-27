@@ -102,11 +102,4 @@ final class DuoTurns {
         return degrees > 0f && degrees < 180f && Math.abs(degrees - 90f) >= 2f;
     }
 
-    /** Cubic ease-out interpolation between two hinge angles for t in [0, 1]. */
-    static float easeOutAngle(float from, float to, float t) {
-        float clamped = Math.max(0f, Math.min(1f, t));
-        float inv = 1f - clamped;
-        float ease = 1f - inv * inv * inv;
-        return from + (to - from) * ease;
-    }
 }

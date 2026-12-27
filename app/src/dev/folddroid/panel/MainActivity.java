@@ -1411,9 +1411,6 @@ public class MainActivity extends Activity {
 
     void duoSurfaceSettled(PanelView view) {
         if (!duo || view != panel) return;
-        // The new screen's surface has its first settled frame: let DuoHinge play the settle
-        // animation from the held swap angle (84 -> 0 closing, 86 -> 180 opening).
-        if (duoHinge != null) duoHinge.onSurfaceSettled();
         rateCheck.cancel();
         nextRateCheck = 0;
         syncDisplayRefreshRate();
