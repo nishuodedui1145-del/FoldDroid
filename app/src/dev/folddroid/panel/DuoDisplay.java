@@ -87,8 +87,13 @@ final class DuoDisplay {
             else if (!unfolded && prefs.getFloat(FOLDED_LONG, 0f) != Math.max(in[0], in[1]))
                 prefs.edit().putFloat(FOLDED_LONG, Math.max(in[0], in[1])).apply();
         }
-        return DuoTurns.bookTurns(prefs.getFloat(UNFOLDED_WIDTH, 0f), prefs.getFloat(UNFOLDED_HEIGHT, 0f),
-                prefs.getFloat(FOLDED_LONG, 0f));
+        float uw = prefs.getFloat(UNFOLDED_WIDTH, 0f), uh = prefs.getFloat(UNFOLDED_HEIGHT, 0f);
+        // vivo X Fold5's unfolded panel is portrait-natural (2200x2480, 0.8871) and INNER is
+        // aspect-matched to it (2532x2853, 0.8875 portrait / 1.1268 landscape). Use bookTurns 3
+        // so PanelView keeps q's parity equal to screenTurns (0 in 2200x2480, 3 in 2480x2200)
+        // with zero black bars in every orientation and LOCK_LANDSCAPE locks ROTATION_270.
+        if (uw > 0f && uh > 0f && uw < uh) return 3;
+        return DuoTurns.bookTurns(uw, uh, prefs.getFloat(FOLDED_LONG, 0f));
     }
 
     static boolean naturalLandscape(Context c) {

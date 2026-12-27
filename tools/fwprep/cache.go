@@ -1707,7 +1707,7 @@ func patchCache(dir string) error {
 const (
 	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
 	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint
-	duoCachePatchVersion   = "duo-xfold5-1\n"   // an iPhone Duo's (arm64e_x1 cache): 1: the phone-11 list; 2: phone 12-14 too; 11: add Z Fold 8 native-aspect inner panel (718x951 = 2154x2853 @3x, 9 inner sites keeping 951 pt landscape width intact) alongside outer 466x736 (1398x2208); 10: outer-only 466x736; 9: rolled back v2.3 11-site edit; 7: skip cameracaptured ISP shader prewarm at 0x1B074E658 with keep:true; 6: probe ISP call sites at retPC-4 and fix export trie flags/bounds; 5: probe ISP calls; 4: save the prewarm diagnostic; 3: skip cameracaptured ISP shader prewarm where its call is located by name (prewarm.go; the phone's is phone-9, by address)
+	duoCachePatchVersion   = "duo-xfold5-1\n"   // vivo X Fold5 iPhone Duo (arm64e_x1 cache): outer 466x1093 (1398x3279 @3x, 4 sites) + inner 844x951 (2532x2853 @3x, 9 sites keeping 951 pt landscape width intact) + skip cameracaptured ISP shader prewarm at 0x1B074E658 with keep:true
 )
 
 func refreshCachePatches(root string) error {
