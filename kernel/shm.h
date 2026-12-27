@@ -19,6 +19,10 @@ void init();
 void* alloc(size_t size);
 // Uninitialized arena allocation for callers that immediately overwrite all `size` bytes.
 void* alloc_raw(size_t size);
+// Fallible uninitialized arena allocation: returns nullptr instead of fatal() on overflow/OOM.
+void* try_alloc_raw(size_t size);
+// Current arena bump offset (diagnostic / regression test helper).
+uint64_t arena_bump();
 void free(void* p);
 // Zeroes [p, p+len) of arena memory, giving whole pages back to the system.
 void zero(void* p, size_t len);

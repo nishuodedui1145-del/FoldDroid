@@ -1723,6 +1723,8 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
       return err;
     }
     m->descs = shm::make<Desc>(count ? count : 1);
+    static constexpr uint64_t kMaxOolBytes = 48ull << 20;
+    uint64_t ool_total = 0;
     for (uint32_t i = 0; i < count; ++i) {
       Desc& d = m->descs[i];
       const uint8_t* raw = i < 4 ? small[i].bytes : extra[i - 4].bytes;
@@ -1757,12 +1759,18 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
         d.size = sz;
         if (sz) {
           if (sender == Sender::kTask) {
-            if (!vm::range_in_guest(addr, sz)) {
+            if (sz > kMaxOolBytes || ool_total > kMaxOolBytes - sz || !vm::range_in_guest(addr, sz)) {
               m->ndesc = i;
               destroy_msg(m);
               return 0x1000000c;  // MACH_SEND_INVALID_MEMORY
             }
-            d.data = static_cast<uint8_t*>(shm::alloc_raw(sz));
+            ool_total += sz;
+            d.data = static_cast<uint8_t*>(shm::try_alloc_raw(sz));
+            if (!d.data) {
+              m->ndesc = i;
+              destroy_msg(m);
+              return 0x10000005;  // MACH_SEND_NO_BUFFER
+            }
             if (!trap::copy_in(d.data, addr, sz)) {
               shm::free(d.data);
               d.data = nullptr;

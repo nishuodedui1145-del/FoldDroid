@@ -89,6 +89,12 @@ uint64_t mach_msg2(Ctx& c, const uint64_t* a) {
       aux_rcv = v1[1] ? v1[1] : v1[0];
       if (static_cast<uint32_t>(v1[2] >> 32) < 8) aux_rcv = 0;
     }
+    const uint64_t rcv_addr = v0[1] ? v0[1] : m.buf;
+    if ((options & 1) && (m.send_size < 24 || (m.send_size & 3))) return ipc::MACH_SEND_MSG_TOO_SMALL;
+    if ((options & 1) && m.send_size > ipc::kMaxSendSize) return ipc::MACH_SEND_TOO_LARGE;
+    if ((options & 1) && !vm::range_in_guest(m.buf, m.send_size)) return ipc::MACH_SEND_INVALID_DATA;
+    if ((options & 2) && m.rcv_size && !vm::range_in_guest(rcv_addr, m.rcv_size)) return 0x10004008;  // MACH_RCV_INVALID_DATA
+    if ((options & 2) && aux_rcv && !vm::range_in_guest(aux_rcv, 8)) return 0x10004008;  // MACH_RCV_INVALID_DATA
     if (v0[1]) {
       // A separate receive address: send from data, receive there.
       m.options = options & ~2ull;
@@ -113,6 +119,10 @@ uint64_t mach_msg2(Ctx& c, const uint64_t* a) {
     m.buf = a[0];
     m.send_size = static_cast<uint32_t>(a[2] >> 32);
     m.rcv_size = static_cast<uint32_t>(a[6]);
+    if ((options & 1) && (m.send_size < 24 || (m.send_size & 3))) return ipc::MACH_SEND_MSG_TOO_SMALL;
+    if ((options & 1) && m.send_size > ipc::kMaxSendSize) return ipc::MACH_SEND_TOO_LARGE;
+    if ((options & 1) && !vm::range_in_guest(m.buf, m.send_size)) return ipc::MACH_SEND_INVALID_DATA;
+    if ((options & 2) && m.rcv_size && !vm::range_in_guest(m.buf, m.rcv_size)) return 0x10004008;  // MACH_RCV_INVALID_DATA
   }
   m.options = options;
   m.bits = static_cast<uint32_t>(a[2]);
@@ -308,6 +318,10 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       m.rcv_size = static_cast<uint32_t>(a[3]);
       m.rcv_name = static_cast<uint32_t>(a[4]);
       m.timeout_ms = static_cast<uint32_t>(a[5]);
+      if ((m.options & 1) && (m.send_size < 24 || (m.send_size & 3))) return ipc::MACH_SEND_MSG_TOO_SMALL;
+      if ((m.options & 1) && m.send_size > ipc::kMaxSendSize) return ipc::MACH_SEND_TOO_LARGE;
+      if ((m.options & 1) && !vm::range_in_guest(m.buf, m.send_size)) return ipc::MACH_SEND_INVALID_DATA;
+      if ((m.options & 2) && m.rcv_size && !vm::range_in_guest(m.buf, m.rcv_size)) return 0x10004008;  // MACH_RCV_INVALID_DATA
       return ipc::mach_msg(c, m);
     }
 

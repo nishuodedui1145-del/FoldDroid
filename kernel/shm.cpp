@@ -474,8 +474,11 @@ void init() {
 
 namespace {
 
-void* alloc_impl(size_t n, bool zero_fill) {
-  if (n > kArenaSize - sizeof(Block)) fatal("shared arena allocation overflow");
+void* alloc_impl(size_t n, bool zero_fill, bool fallible = false) {
+  if (n > kArenaSize - sizeof(Block)) {
+    if (fallible) return nullptr;
+    fatal("shared arena allocation overflow");
+  }
   int c = class_of(n + sizeof(Block));
   Block* b = nullptr;
   bool fresh = false;    // fresh arena memory is already zero (memfd pages)
@@ -527,7 +530,10 @@ void* alloc_impl(size_t n, bool zero_fill) {
           punched = (b->size & kPunchedBit) != 0;
         }
       }
-      if (!b) fatal("shared arena exhausted");
+      if (!b) {
+        if (fallible) return nullptr;
+        fatal("shared arena exhausted");
+      }
     }
     b->size = size;
   } else {
@@ -545,7 +551,10 @@ void* alloc_impl(size_t n, bool zero_fill) {
     if (!b) {
       fresh = true;
       g_hdr->bump = (g_hdr->bump + mask) & ~mask;
-      if (g_hdr->bump + size > kArenaSize) fatal("shared arena exhausted");
+      if (g_hdr->bump + size > kArenaSize) {
+        if (fallible) return nullptr;
+        fatal("shared arena exhausted");
+      }
       b = reinterpret_cast<Block*>(g_base + g_hdr->bump);
       g_hdr->bump += size;
     }
@@ -568,8 +577,14 @@ void* alloc_impl(size_t n, bool zero_fill) {
 
 }  // namespace
 
-void* alloc(size_t n) { return alloc_impl(n, true); }
-void* alloc_raw(size_t n) { return alloc_impl(n, false); }
+void* alloc(size_t n) { return alloc_impl(n, true, false); }
+void* alloc_raw(size_t n) { return alloc_impl(n, false, false); }
+void* try_alloc_raw(size_t n) { return alloc_impl(n, false, true); }
+uint64_t arena_bump() {
+  if (!g_hdr) return 0;
+  Hold h(g_hdr->lock);
+  return g_hdr->bump;
+}
 
 void zero(void* p, size_t len) {
   uintptr_t a = reinterpret_cast<uintptr_t>(p), e = a + len;
@@ -602,10 +617,19 @@ void free(void* p) {
     b->next = g_hdr->classes[c].head;
     g_hdr->classes[c].head = b;
   } else {
+    const uint64_t clean_size = b->size & ~kPunchedBit;
+    const uint64_t off = static_cast<uint64_t>(reinterpret_cast<uint8_t*>(b) - g_base);
     Hold h(g_hdr->lock);
-    if (punched) b->size |= kPunchedBit;
-    b->next = g_hdr->free_large;
-    g_hdr->free_large = b;
+    if (off + clean_size == g_hdr->bump) {
+      // Roll back tail large blocks so failed/transient OOL copies never strand arena bump.
+      // Preserve zero-filled freshness for the next allocation at this offset.
+      if (madvise(b, clean_size, MADV_REMOVE) != 0) memset(b, 0, clean_size);
+      g_hdr->bump = off;
+    } else {
+      if (punched) b->size |= kPunchedBit;
+      b->next = g_hdr->free_large;
+      g_hdr->free_large = b;
+    }
   }
 }
 

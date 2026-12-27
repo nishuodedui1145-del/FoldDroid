@@ -1730,7 +1730,9 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t* data_bottom, bool st
         temp_unlock();
         uint32_t got = 0;
         bool more = false;
-        uint64_t r = ipc::receive_into(name, opts, buf, cap, &got, &member, &more, key);
+        uint64_t r = (cap && !vm::range_in_guest(buf, cap))
+                         ? 0x10004008ull  // MACH_RCV_INVALID_DATA
+                         : ipc::receive_into(name, opts, buf, cap, &got, &member, &more, key);
         if (r == 0x10004003 || r == 0x10004002 || r == 0x10004009) {
           g_lock.lock();
           k.active = (r == 0x10004003) && (k.activations != seen);
@@ -2954,7 +2956,7 @@ trap::Sys kevent(trap::Ctx&, int which, const uint64_t* a) {
       release_active();
       return trap::Sys::fail(d::EFAULT_);
     }
-    if (avail > UINT64_MAX - a[5]) {
+    if (avail > UINT64_MAX - a[5] || (avail && !vm::range_in_guest(a[5], avail))) {
       release_active();
       return trap::Sys::fail(d::EFAULT_);
     }

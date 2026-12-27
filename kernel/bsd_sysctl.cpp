@@ -446,7 +446,7 @@ bool grades_cputype() { return identity::get().cpu_subtype == 12; }
 Sys grade_cputype(uint64_t oldp, uint64_t oldlenp, uint64_t newp, uint64_t newlen) {
   if (!newp || newlen < 8) return Sys::fail(d::EINVAL_);
   int32_t pair[2];
-  memcpy(pair, reinterpret_cast<const void*>(newp), sizeof pair);
+  if (!trap::copy_in(pair, newp, sizeof pair)) return Sys::fail(d::EFAULT_);
   const uint32_t subtype = static_cast<uint32_t>(pair[1]) & 0x00ffffffu;  // less CPU_SUBTYPE_MASK
   int32_t grade = 0;
   if (pair[0] == 0x0100000C) {  // CPU_TYPE_ARM64
@@ -455,14 +455,14 @@ Sys grade_cputype(uint64_t oldp, uint64_t oldlenp, uint64_t newp, uint64_t newle
     else if (subtype == 12) grade = 3;  // arm64e_x1
   }
   if (!oldlenp) return Sys::ok();
-  uint64_t cap;
-  memcpy(&cap, reinterpret_cast<const void*>(oldlenp), 8);
+  uint64_t cap = 0;
+  if (!trap::copy_in(&cap, oldlenp, sizeof cap)) return Sys::fail(d::EFAULT_);
   if (oldp) {
     if (cap < sizeof grade) return Sys::fail(d::ENOMEM_);
-    memcpy(reinterpret_cast<void*>(oldp), &grade, sizeof grade);
+    if (!trap::copy_out(oldp, &grade, sizeof grade)) return Sys::fail(d::EFAULT_);
   }
   uint64_t l = sizeof grade;
-  memcpy(reinterpret_cast<void*>(oldlenp), &l, 8);
+  if (!trap::copy_out(oldlenp, &l, sizeof l)) return Sys::fail(d::EFAULT_);
   return Sys::ok();
 }
 

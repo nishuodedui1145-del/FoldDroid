@@ -5049,6 +5049,30 @@ int main(int argc, char** argv) {
         check(ipc::mach_msg(ctx, a) == 0x1000000c,
               "mach_msg OOL ports PROT_NONE returns MACH_SEND_INVALID_MEMORY");
 
+        // KD-04: oversized OOL descriptors are rejected without advancing arena bump, and
+        // shm::try_alloc_raw / tail large-block free rollback never exhaust or strand the arena.
+        {
+          msg[28 + 10] = 0;
+          msg[28 + 11] = 1;  // MACH_MSG_OOL_DESCRIPTOR
+          const uint64_t bump_before = shm::arena_bump();
+          for (uint32_t bad_sz : {0xffffffffu, 0xfffff000u, (48u << 20) + 4096u}) {
+            memcpy(msg + 28 + 12, &bad_sz, 4);
+            check(ipc::mach_msg(ctx, a) == 0x1000000c,
+                  "KD-04: oversized OOL returns MACH_SEND_INVALID_MEMORY");
+          }
+          check(shm::arena_bump() == bump_before,
+                "KD-04: rejected oversized OOL descriptors do not advance shared arena bump");
+          // Valid-size OOL pointing to PROT_NONE still fails copy_in and rolls back tail bump.
+          uint32_t large_sz = 16u << 20;
+          memcpy(msg + 28 + 12, &large_sz, 4);
+          check(ipc::mach_msg(ctx, a) == 0x1000000c,
+                "KD-04: 16 MiB OOL PROT_NONE returns MACH_SEND_INVALID_MEMORY");
+          check(shm::arena_bump() == bump_before,
+                "KD-04: failed large OOL copy_in rolls back shared arena bump");
+          check(shm::try_alloc_raw(UINT64_MAX) == nullptr,
+                "KD-04: shm::try_alloc_raw returns nullptr on overflow");
+        }
+
         ipc::port_destroy(ipc::current_task(), p);
       }
 
