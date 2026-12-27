@@ -22,6 +22,7 @@
 #include "../../kernel/signals.h"
 #include "../../kernel/threads.h"
 #include "../../kernel/trap.h"
+#include "../../kernel/vm.h"
 
 namespace {
 using namespace idroid;
@@ -558,6 +559,9 @@ uint64_t receive_into(uint32_t, uint64_t options, uint64_t buf, uint32_t cap, ui
 }  // namespace idroid
 
 int main() {
+  // Raise guest_hi for this host-only test double so stack-allocated data_out arenas
+  // satisfy kernel/kevent.cpp's vm::range_in_guest() guard while still testing wrap/overflow.
+  vm::g_guest_hi = UINT64_MAX;
   ownership(kSelf, false, true);
   ownership(kSelf, true, true);
   ownership(kOther, true, false);
