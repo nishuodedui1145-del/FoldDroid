@@ -1885,6 +1885,7 @@ class Host {
 
   static constexpr uint64_t kDeferredBlock = 4 * 1024 * 1024;
   static constexpr size_t kReturnSlots = 8;
+  static constexpr size_t kMaxSurfaceReturns = 32;
 
   struct PendingSurfaceBlock {
     const Client* owner;
