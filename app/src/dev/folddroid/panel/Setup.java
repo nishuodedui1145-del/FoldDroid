@@ -330,6 +330,17 @@ final class Setup {
 
     private static String property(String name) {
         try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Object v = sp.getMethod("get", String.class).invoke(null, name);
+            if (v instanceof String) {
+                String s = ((String) v).trim();
+                if (!s.isEmpty()) return s;
+                return "";
+            }
+        } catch (Throwable ignored) {
+            // Fall back to getprop if hidden API access is restricted.
+        }
+        try {
             Process p = new ProcessBuilder("/system/bin/getprop", name).redirectErrorStream(true).start();
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                 String line = r.readLine();

@@ -1125,11 +1125,12 @@ static void set_look(ASurfaceTransaction* t) {
   g_layer->told_any = 1;
 }
 
-// Places the layer and shows or hides it (g_lock held). With a buffer, a frame of it, which
-// the screen is not to show before its refresh at `not_before_ns` (0: as soon as it can).
-static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq,
-                  uint32_t flags, int64_t not_before_ns) {
-  if (!g_layer) return;
+// Builds the frame transaction under g_lock; callers commit it after releasing g_lock so
+// SurfaceFlinger Binder IPC does not block UI/callback callers (PERF-08).
+static ASurfaceTransaction* build_frame_tx(AHardwareBuffer* buffer, uint32_t width, uint32_t height,
+                                           int fence, uint32_t seq, uint32_t flags,
+                                           int64_t not_before_ns) {
+  if (!g_layer) return NULL;
   ASurfaceTransaction* t = ASurfaceTransaction_create();
   if (buffer) {
     // A frame that comes with its time is kept to it by SurfaceFlinger itself, which takes the
@@ -1206,6 +1207,11 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
   look_now(&look);
   if (!g_layer->told_any || memcmp(&look, &g_layer->told, sizeof look) != 0) set_look(t);
   set_rate(t);
+  return t;
+}
+
+static void commit_frame_tx(ASurfaceTransaction* t) {
+  if (!t) return;
   ASurfaceTransaction_apply(t);
   ASurfaceTransaction_delete(t);
 }
@@ -1319,7 +1325,7 @@ static void serve(int fd) {
         pthread_mutex_lock(&g_lock);
         g_hidden = 1;
         g_layer_shown = 0;
-        apply(NULL, 0, 0, -1, 0, 0, 0);
+        commit_frame_tx(build_frame_tx(NULL, 0, 0, -1, 0, 0, 0));
         pthread_mutex_unlock(&g_lock);
         continue;
       }
@@ -1362,10 +1368,12 @@ static void serve(int fd) {
       if (had_frame) atomic_fetch_add_explicit(&g_frames, 1, memory_order_relaxed);
       if (had_frame && !skip) {
         interval(&applied, g_generation, t0);
-        apply(b->buffer, b->width, b->height, fence, p.c, p.d, not_before_ns);
+        ASurfaceTransaction* tx =
+            build_frame_tx(b->buffer, b->width, b->height, fence, p.c, p.d, not_before_ns);
         resized = g_size_changed;
         g_size_changed = 0;
         pthread_mutex_unlock(&g_lock);
+        commit_frame_tx(tx);
       } else {
         uint32_t generation = g_generation;
         pthread_mutex_unlock(&g_lock);
@@ -1431,7 +1439,7 @@ static void serve(int fd) {
   // news either way.
   g_size_changed = 1;
   forget_buffers();
-  apply(NULL, 0, 0, -1, 0, 0, 0);  // the layer hides: what is under it shows
+  commit_frame_tx(build_frame_tx(NULL, 0, 0, -1, 0, 0, 0));  // the layer hides: what is under it shows
   pthread_mutex_unlock(&g_lock);
   close(fd);
   LOGI("display link: the host is gone");

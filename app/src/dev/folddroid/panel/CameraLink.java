@@ -1822,7 +1822,11 @@ final class CameraLink implements Closeable {
     void pause() {
         paused = true;
         Log.i("iDroidCamera", "paused, " + (current != null ? "iOS connected" : "no stream"));
-        releaseNow();
+        if (Thread.currentThread() == thread) {
+            releaseCamera();
+        } else {
+            handler.post(this::releaseCamera);
+        }
     }
 
     void resume() {
